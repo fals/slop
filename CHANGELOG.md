@@ -2,7 +2,7 @@
 
 Notable changes to slop, newest release first.
 
-## Unreleased
+## v0.2.0
 
 - TUI: drag with the mouse to select transcript text; releasing copies it.
 - The system prompt states the command timeout and the output limit, and project

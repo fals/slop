@@ -57,14 +57,14 @@ curl -fsSL https://raw.githubusercontent.com/fals/slop/main/install.sh | sh
 ```
 
 The script checks the release checksum and installs `slop` and `slop-nono` (the
-[sandboxed](docs/sandbox.md) launcher) into `~/.local/bin`. `SLOP_VERSION=v0.1.0`
+[sandboxed](docs/sandbox.md) launcher) into `~/.local/bin`. `SLOP_VERSION=v0.2.0`
 pins a version and `SLOP_INSTALL_DIR` picks another directory.
 
 With Docker: the image `ghcr.io/fals/slop` holds only the static binary (amd64 and
 arm64). Copy it into an image that has `bash`:
 
 ```dockerfile
-COPY --from=ghcr.io/fals/slop:v0.1.0 /slop /usr/local/bin/slop
+COPY --from=ghcr.io/fals/slop:v0.2.0 /slop /usr/local/bin/slop
 ```
 
 Release tarballs with checksums are on the
