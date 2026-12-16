@@ -8,9 +8,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 harness="$(tr -d '[:space:]' < "$root/bench/harness")"
 model="$(tr -d '[:space:]' < "$root/bench/model")"
 only="${BENCH_TASKS:-}"   # optional: space-separated task names
-exec python3 - "$root" "$harness" "$model" "$only" <<'PY'
-import json, os, shutil, subprocess, sys, tempfile, time
-root, harness, model, only = sys.argv[1:5]
+# Fail fast (BENCH_FAILFAST=1): stop at the first task that fails a check or goes
+# over its budget (bench/tasks/<t>/budget.json: max_s, max_uncached). max_s also
+# kills the agent mid-task, so a run that is already off costs at most max_s.
+failfast="${BENCH_FAILFAST:-0}"
+exec python3 - "$root" "$harness" "$model" "$only" "$failfast" <<'PY'
+import json, os, shutil, signal, subprocess, sys, tempfile, time
+root, harness, model, only, failfast = sys.argv[1:6]
 tasks_dir = os.path.join(root, "bench", "tasks")
 tasks = sorted(only.split()) if only else sorted(os.listdir(tasks_dir))
 tot = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0, "calls": 0}
@@ -32,13 +36,20 @@ for t in tasks:
                "--model", model, "-v", "-p", prompt]
     else:
         sys.exit(f"unknown harness {harness}")
+    bpath = os.path.join(src, "budget.json")
+    budget = json.load(open(bpath)) if os.path.exists(bpath) else {}
+    max_s = budget.get("max_s", 900)
     start = time.monotonic()
+    # own process group, so a kill also reaches the agent's children (claude)
+    proc = subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+    killed = False
     try:
-        r = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=900,
-                           stdin=subprocess.DEVNULL)
-        out, err = r.stdout, r.stderr
-    except subprocess.TimeoutExpired as e:
-        out, err = (e.stdout or b"").decode(), (e.stderr or b"").decode()
+        out, err = proc.communicate(timeout=max_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, err = proc.communicate()
+        killed = True
     ms = (time.monotonic() - start) * 1000
     agent_ms += ms
     u = {}
@@ -72,6 +83,15 @@ for t in tasks:
     passed += p; checks += n
     print(f"# {t}: {p}/{n} checks, {ms/1000:.1f}s, usage {u}", file=sys.stderr)
     shutil.rmtree(work, ignore_errors=True)
+    uncached = u.get("input", 0) + u.get("cache_write", 0) + u.get("output", 0)
+    off = []
+    if killed: off.append(f"killed at max_s {max_s}s")
+    if p < n: off.append(f"{n - p} checks failed")
+    if uncached > budget.get("max_uncached", float("inf")):
+        off.append(f"uncached {uncached} > max_uncached {budget['max_uncached']}")
+    if off and failfast == "1":
+        print(f"# FAIL FAST at {t}: {'; '.join(off)}", file=sys.stderr)
+        sys.exit(1)
 
 def metric(name, value, unit):
     print(json.dumps({"metric": name, "value": value, "unit": unit}))

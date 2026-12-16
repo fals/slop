@@ -22,3 +22,16 @@ prova exp new harness --hypothesis "..." --metric tokens_total --better lower \
 printf 'slop\n' > bench/harness && prova exp candidate harness --label slop
 prova exp run harness --detach && prova exp wait harness --max-wait 1h
 ```
+
+## Fail fast
+
+`BENCH_FAILFAST=1 bench/run.sh` stops at the first task that fails a hidden check or
+goes over its budget in `bench/tasks/<task>/budget.json` (`max_s`, `max_uncached`),
+and exits 1. `max_s` also kills the agent (its whole process group) mid-task, so a
+run that is already off costs at most `max_s`. Budgets are about 2x slop's measured
+per-task numbers.
+
+Harder tasks (multi-file, spec-heavy): `kv-tx` (nested transactions), `csv-report`
+(RFC 4180 parsing, aggregations, json output), `notes-v2` (storage format migration
+across five modules). Each check was validated against a reference solution (full
+score) and the untouched repo (0-1 checks).
