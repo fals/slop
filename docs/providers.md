@@ -34,6 +34,8 @@ provider than the config does, slop uses that provider's default model, unless
 
 ## claude-cli: your Claude Pro/Max plan
 
+[![How a turn flows from you through hooks to the claude process and back through bash](../assets/diagrams/flow-claude.svg)](../assets/diagrams/flow-claude.svg)
+
 ```sh
 claude auth login               # once; Claude Code handles the login
 slop                            # no API keys set -> claude-cli

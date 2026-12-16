@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="880" viewBox="0 0 1200 880" role="img" aria-labelledby="t d">
+  <title id="t">How a turn flows to Claude</title>
+  <desc id="d">Blueprint of one slop turn with the claude-cli provider: inputs, the session with its hook checkpoints, the persistent claude process, the bash executor in the project directory, and the event broadcast.</desc>
+  <defs>
+    <pattern id="g10" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path d="M10 0H0V10" fill="none" stroke="#d3e1ef" stroke-width="0.5"/>
+    </pattern>
+    <pattern id="g50" width="50" height="50" patternUnits="userSpaceOnUse">
+      <rect width="50" height="50" fill="url(#g10)"/>
+      <path d="M50 0H0V50" fill="none" stroke="#b9cee3" stroke-width="0.8"/>
+    </pattern>
+    <marker id="a" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="8" refX="12" refY="4" orient="auto">
+      <path d="M0 0.5L12 4L0 7.5z" fill="#2f6fb3"/>
+    </marker>
+    <marker id="ao" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="8" refX="12" refY="4" orient="auto">
+      <path d="M0 0.5L12 4L0 7.5z" fill="#b85c2e"/>
+    </marker>
+    <style>
+      text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 12px; fill: #1d3f66; }
+      .b { font-weight: 700; font-size: 13px; }
+      .h { font-weight: 700; font-size: 22px; letter-spacing: 2px; }
+      .cap { font-weight: 700; letter-spacing: 1.5px; fill: #2f6fb3; }
+      .o { fill: #b85c2e; }
+      .gr { fill: #3f8a5f; }
+      .n { font-weight: 700; text-anchor: middle; }
+      .box { fill: #fbfdff; stroke: #1d3f66; stroke-width: 1.2; }
+      .frame { fill: #e4eef8; fill-opacity: 0.6; stroke: #1d3f66; stroke-width: 1.8; }
+      .gate { fill: #d9e7f5; stroke: #1d3f66; stroke-width: 1.2; }
+      .bar { fill: #1d3f66; }
+      .code { fill: #edf3fa; stroke: #1d3f66; stroke-width: 0.8; }
+      .dash { fill: #eef4fa; fill-opacity: 0.5; stroke: #1d3f66; stroke-width: 1.4; stroke-dasharray: 7 4; }
+      .f { fill: none; stroke: #2f6fb3; stroke-width: 1.6; }
+      .fa { fill: none; stroke: #2f6fb3; stroke-width: 1.6; marker-end: url(#a); }
+      .ev { fill: none; stroke: #2f6fb3; stroke-width: 1.4; stroke-dasharray: 5 4; marker-end: url(#a); }
+      .st { fill: none; stroke: #b85c2e; stroke-width: 1.6; marker-end: url(#ao); }
+      .c { fill: #fbfdff; stroke: #1d3f66; stroke-width: 1.2; }
+      .port { fill: #1d3f66; }
+    </style>
+  </defs>
+
+  <!-- paper, grid, border -->
+  <rect width="1200" height="880" fill="#f1f6fb"/>
+  <rect width="1200" height="880" fill="url(#g50)"/>
+  <rect x="8" y="8" width="1184" height="864" fill="none" stroke="#1d3f66" stroke-width="1.5"/>
+  <rect x="13" y="13" width="1174" height="854" fill="none" stroke="#1d3f66" stroke-width="0.5"/>
+
+  <!-- title -->
+  <text x="30" y="54" class="h">HOW A TURN FLOWS TO CLAUDE</text>
+  <text x="30" y="78">slop, claude-cli provider: one turn, steps 1 to 8</text>
+
+  <!-- inputs -->
+  <text x="30" y="110" class="cap">INPUTS</text>
+  <rect class="box" x="30" y="120" width="238" height="56"/>
+  <text x="40" y="143" class="b">TUI</text>
+  <text x="40" y="162">user types a prompt</text>
+  <rect class="box" x="30" y="196" width="238" height="56"/>
+  <text x="40" y="219" class="b">slop -p "task"</text>
+  <text x="40" y="238">headless</text>
+  <rect class="box" x="30" y="272" width="238" height="74"/>
+  <text x="40" y="295" class="b">control socket: inject</text>
+  <text x="38" y="314">$XDG_RUNTIME_DIR/slop/&lt;id&gt;.sock</text>
+  <text x="40" y="332">owner-only, NDJSON</text>
+  <path class="f" d="M268 148H284M268 224H284M268 309H284M284 148V309"/>
+  <path class="fa" d="M284 180H312"/>
+  <circle class="c" cx="284" cy="180" r="9"/><text x="284" y="184" class="n">1</text>
+
+  <!-- event subscribers -->
+  <text x="30" y="390" class="cap">EVENTS</text>
+  <rect class="box" x="30" y="400" width="238" height="112"/>
+  <text x="40" y="423" class="b">event subscribers</text>
+  <text x="40" y="443">TUI</text>
+  <text x="40" y="459">slop ctl &lt;id&gt; subscribe</text>
+  <text x="40" y="481">every event: deltas,</text>
+  <text x="40" y="497">commands, output, token usage</text>
+
+  <!-- legend -->
+  <text x="30" y="550" class="cap">LEGEND</text>
+  <rect class="box" x="30" y="560" width="238" height="168"/>
+  <path class="fa" d="M42 582H92"/><text x="104" y="586">data flow</text>
+  <path class="ev" d="M42 607H92"/><text x="104" y="611">event broadcast</text>
+  <path class="st" d="M42 632H92"/><text x="104" y="636">stop signal</text>
+  <rect class="gate" x="42" y="648" width="50" height="18"/><rect class="bar" x="42" y="648" width="6" height="18"/>
+  <text x="104" y="661">hook checkpoint</text>
+  <circle class="c" cx="67" cy="682" r="9"/><text x="67" y="686" class="n">n</text><text x="104" y="686">step number</text>
+  <rect class="dash" x="42" y="698" width="50" height="18"/><text x="104" y="711">boundary</text>
+
+  <!-- slop session -->
+  <rect class="frame" x="300" y="100" width="500" height="475"/>
+  <text x="540" y="150" class="b" style="font-size:15px;letter-spacing:2px">SLOP SESSION</text>
+  <text x="540" y="172">steps 2 to 7 repeat until a reply</text>
+  <text x="540" y="188">has no bash block (step 8)</text>
+
+  <rect class="gate" x="312" y="150" width="178" height="60"/><rect class="bar" x="312" y="150" width="6" height="60"/>
+  <text x="326" y="174" class="b">UserPromptSubmit</text>
+  <text x="326" y="194">add context or block</text>
+  <path class="fa" d="M401 210V240"/>
+
+  <rect class="box" x="312" y="240" width="178" height="60"/>
+  <text x="326" y="264" class="b">transcript</text>
+  <text x="326" y="284">short system prompt</text>
+  <path class="fa" d="M490 270H880"/>
+  <text x="504" y="262">one user line per step (same process)</text>
+  <circle class="c" cx="840" cy="270" r="9"/><text x="840" y="274" class="n">2</text>
+
+  <rect class="box" x="540" y="310" width="250" height="80"/>
+  <text x="550" y="333" class="b">model reply: text deltas</text>
+  <text x="550" y="353">holds one ```bash block</text>
+  <text x="550" y="373">block closes → slop stops it</text>
+  <path class="fa" d="M880 330H790"/>
+  <circle class="c" cx="840" cy="330" r="9"/><text x="840" y="334" class="n">3</text>
+  <path class="st" d="M790 368H880"/>
+  <circle class="c" cx="840" cy="368" r="9"/><text x="840" y="372" class="n">4</text>
+
+  <rect class="box" x="312" y="335" width="210" height="68"/>
+  <text x="322" y="357" class="b">next user line</text>
+  <text x="322" y="376">&lt;returncode&gt;…&lt;/returncode&gt;</text>
+  <text x="322" y="392">&lt;output&gt;…&lt;/output&gt;</text>
+  <path class="fa" d="M401 335V300"/>
+  <path class="fa" d="M401 480V403"/>
+  <circle class="c" cx="401" cy="442" r="9"/><text x="401" y="446" class="n">7</text>
+
+  <circle cx="330" cy="455" r="3" class="port"/>
+  <path class="ev" d="M330 455H268"/>
+  <text x="338" y="472">events</text>
+
+  <path class="fa" d="M571 390V480"/>
+  <circle class="c" cx="571" cy="430" r="9"/><text x="571" y="434" class="n">5</text>
+  <text x="556" y="434" text-anchor="end">bash block</text>
+  <path class="fa" d="M722 390V480"/>
+  <circle class="c" cx="722" cy="430" r="9"/><text x="722" y="434" class="n">8</text>
+  <text x="708" y="434" text-anchor="end">no bash block</text>
+
+  <rect class="gate" x="312" y="480" width="178" height="70"/><rect class="bar" x="312" y="480" width="6" height="70"/>
+  <text x="326" y="503" class="b">PostToolUse</text>
+  <text x="326" y="523">sees the output</text>
+
+  <rect class="gate" x="502" y="480" width="138" height="70"/><rect class="bar" x="502" y="480" width="6" height="70"/>
+  <text x="516" y="503" class="b">PreToolUse</text>
+  <text x="516" y="523"><tspan class="gr" font-weight="700">allow</tspan>, <tspan class="o" font-weight="700">block</tspan></text>
+  <text x="516" y="539">or rewrite</text>
+
+  <rect class="gate" x="650" y="480" width="144" height="70"/><rect class="bar" x="650" y="480" width="6" height="70"/>
+  <text x="664" y="503" class="b">Stop</text>
+  <text x="664" y="523">can send it back</text>
+  <text x="664" y="539">for another step</text>
+
+  <!-- project dir / bash -->
+  <rect class="dash" x="300" y="610" width="300" height="130"/>
+  <text x="486" y="632" class="cap" text-anchor="middle">PROJECT DIR</text>
+  <rect class="box" x="325" y="645" width="255" height="78"/>
+  <text x="337" y="672" class="b">bash -c</text>
+  <text x="337" y="692">runs the command in</text>
+  <text x="337" y="708">the project dir</text>
+  <path class="fa" d="M571 550V645"/>
+  <text x="583" y="598">command</text>
+  <path class="fa" d="M401 645V550"/>
+  <circle class="c" cx="401" cy="593" r="9"/><text x="401" y="597" class="n">6</text>
+  <text x="416" y="598">output</text>
+
+  <!-- final answer -->
+  <path class="fa" d="M722 550V645"/>
+  <rect class="box" x="625" y="645" width="230" height="58"/>
+  <text x="637" y="668" class="b">final answer</text>
+  <text x="637" y="688">TUI, or stdout (headless)</text>
+
+  <!-- claude process -->
+  <rect class="frame" x="880" y="100" width="292" height="435"/>
+  <text x="894" y="124" class="b">claude (official binary)</text>
+  <text x="894" y="142">ONE persistent process per session</text>
+  <rect class="code" x="892" y="152" width="268" height="58"/>
+  <text x="900" y="169">claude -p</text>
+  <text x="915" y="185">--input-format stream-json</text>
+  <text x="915" y="201">--output-format stream-json</text>
+  <text x="894" y="228">own tools disabled</text>
+  <text x="894" y="244">uses slop's system prompt</text>
+  <rect class="port" x="876" y="266" width="8" height="8"/>
+  <text x="894" y="274">stdin: one user line per step</text>
+  <rect class="port" x="876" y="326" width="8" height="8"/>
+  <text x="894" y="334">stdout: streaming text deltas</text>
+  <rect class="port" x="876" y="364" width="8" height="8"/>
+  <text x="894" y="372" class="o">stdin: interrupt control_request</text>
+  <text x="894" y="400">usage per call: modelUsage totals</text>
+  <rect class="box" x="892" y="418" width="268" height="104"/>
+  <text x="902" y="439" class="b">auth: your Claude login</text>
+  <text x="902" y="457">Claude Code handles login and</text>
+  <text x="902" y="473">billing (your own Claude plan)</text>
+  <text x="902" y="495" class="o" font-weight="700">slop never reads or touches</text>
+  <text x="902" y="511" class="o" font-weight="700">the credentials</text>
+  <path class="fa" d="M1026 535V580"/>
+  <rect class="box" x="936" y="580" width="180" height="40"/>
+  <text x="1026" y="605" class="b" text-anchor="middle">Anthropic API</text>
+
+  <!-- note -->
+  <text x="30" y="790" class="cap">NOTE</text>
+  <text x="80" y="790">Other providers (the Anthropic API, or any OpenAI-compatible endpoint) replace the</text>
+  <text x="80" y="808">claude process with a direct HTTPS streaming call; the rest of the loop is identical.</text>
+
+  <!-- title block -->
+  <rect class="box" x="930" y="770" width="240" height="80"/>
+  <path d="M930 815H1170M1060 815V850" fill="none" stroke="#1d3f66" stroke-width="1.2"/>
+  <text x="942" y="798" class="b">HOW A TURN FLOWS TO CLAUDE</text>
+  <text x="942" y="838">slop v0.1.0</text>
+  <text x="1072" y="838">sheet 1/2</text>
+</svg>

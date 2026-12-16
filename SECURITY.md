@@ -15,6 +15,8 @@ before running a command. To limit what it can do:
 slop never reads, copies or replays Claude Code's stored credentials. Subscription
 use goes only through the official `claude` binary.
 
+[![Security model: slop and every command it runs inside the nono sandbox, network through the nono proxy](assets/diagrams/security-nono.svg)](assets/diagrams/security-nono.svg)
+
 ## Reporting a vulnerability
 
 Do not open a public issue. Use GitHub's private vulnerability reporting (the

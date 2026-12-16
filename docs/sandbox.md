@@ -8,6 +8,8 @@ own sandbox: nono enforces one in the kernel (Landlock on Linux 5.13+, Seatbelt 
 macOS), and every command slop runs inherits it. slop ships two nono profiles and a
 wrapper, `slop-nono`.
 
+[![Security model: slop and every command it runs inside the nono sandbox, network through the nono proxy](../assets/diagrams/security-nono.svg)](../assets/diagrams/security-nono.svg)
+
 ## What the sandbox allows
 
 | Access | Allowed |
