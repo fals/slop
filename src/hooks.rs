@@ -186,6 +186,7 @@ async fn run_one(command: &str, timeout_secs: u64, input: &str, ctx: &HookCtx) -
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn();
     let mut child = match child {
@@ -202,6 +203,7 @@ async fn run_one(command: &str, timeout_secs: u64, input: &str, ctx: &HookCtx) -
             let _ = stdin.write_all(data.as_bytes()).await;
         });
     }
+    let pid = child.id();
     match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await {
         Ok(Ok(o)) => {
             r.code = o.status.code();
@@ -209,7 +211,13 @@ async fn run_one(command: &str, timeout_secs: u64, input: &str, ctx: &HookCtx) -
             r.stderr = String::from_utf8_lossy(&o.stderr).into_owned();
         }
         Ok(Err(e)) => r.err = Some(format!("failed: {e}")),
-        Err(_) => r.err = Some(format!("timed out after {timeout_secs}s")),
+        Err(_) => {
+            // kill the hook's whole process group, not only bash
+            if let Some(pid) = pid {
+                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            }
+            r.err = Some(format!("timed out after {timeout_secs}s"))
+        }
     }
     r
 }
