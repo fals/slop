@@ -52,7 +52,7 @@ jobs:
             cargo build --release --locked --target "$t"
             bin="target/$t/release/slop"
             if [ "$t" = x86_64-apple-darwin ]; then
-              arch -x86_64 /bin/sh scripts/smoke.sh "$bin"
+              SMOKE_ARCH=x86_64 scripts/smoke.sh "$bin"
             else
               scripts/smoke.sh "$bin"
             fi
