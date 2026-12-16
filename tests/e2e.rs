@@ -4,26 +4,14 @@ use common::{Env, FakeModel};
 use std::process::Stdio;
 
 fn run(env: &Env, model: &FakeModel, prompt: &str) -> (String, String, bool) {
-    let out = env
-        .command(model)
-        .args(["-v", "-p", prompt])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    (
-        String::from_utf8_lossy(&out.stdout).into(),
-        String::from_utf8_lossy(&out.stderr).into(),
-        out.status.success(),
-    )
+    let out = env.command(model).args(["-v", "-p", prompt]).stdin(Stdio::null()).output().unwrap();
+    (String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into(), out.status.success())
 }
 
 #[test]
 fn runs_bash_block_and_returns_final_answer() {
     let env = Env::new();
-    let model = FakeModel::start(&[
-        "Let me look.\n```bash\necho hello-from-bash && pwd\n```",
-        "All good: saw hello.",
-    ]);
+    let model = FakeModel::start(&["Let me look.\n```bash\necho hello-from-bash && pwd\n```", "All good: saw hello."]);
     let (stdout, stderr, ok) = run(&env, &model, "say hi");
     assert!(ok, "stderr: {stderr}");
     assert_eq!(stdout.trim(), "All good: saw hello.");
@@ -122,10 +110,7 @@ fn stop_hook_can_force_continuation() {
 #[test]
 fn file_written_by_agent_persists_and_transcript_saved() {
     let env = Env::new();
-    let model = FakeModel::start(&[
-        "```bash\ncat > notes.txt <<'X'\nline one\nX\n```",
-        "wrote it",
-    ]);
+    let model = FakeModel::start(&["```bash\ncat > notes.txt <<'X'\nline one\nX\n```", "wrote it"]);
     let (_, stderr, ok) = run(&env, &model, "write");
     assert!(ok, "{stderr}");
     assert_eq!(std::fs::read_to_string(env.project().join("notes.txt")).unwrap(), "line one\n");

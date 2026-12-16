@@ -62,14 +62,7 @@ pub fn spawn(cfg: Config, opts: SessionOpts) -> SessionHandle {
         ..Default::default()
     }));
     let current = Arc::new(Mutex::new(CancellationToken::new()));
-    let handle = SessionHandle {
-        id: opts.id.clone(),
-        cwd: cfg.cwd.clone(),
-        cmd: cmd_tx,
-        events,
-        state,
-        current,
-    };
+    let handle = SessionHandle { id: opts.id.clone(), cwd: cfg.cwd.clone(), cmd: cmd_tx, events, state, current };
     let h = handle.clone();
     tokio::spawn(async move {
         let mut s = Session::new(cfg, opts, h);
@@ -438,7 +431,8 @@ impl Session {
                     .await;
                 let mut o = format_observation(r.exit_code, &shown);
                 if r.timed_out {
-                    obs_notes.push(format!("Command timed out after {}s and was killed.", self.cfg.command_timeout_secs));
+                    obs_notes
+                        .push(format!("Command timed out after {}s and was killed.", self.cfg.command_timeout_secs));
                 }
                 if r.interrupted {
                     obs_notes.push("Command was interrupted by the user and killed.".into());
@@ -535,10 +529,8 @@ impl Session {
                 return false;
             }
         };
-        self.msgs = vec![
-            Message::user(format!("Summary of the conversation so far:\n{summary}")),
-            Message::assistant(ACK),
-        ];
+        self.msgs =
+            vec![Message::user(format!("Summary of the conversation so far:\n{summary}")), Message::assistant(ACK)];
         self.rewrite_file();
         self.emit(Event::Compacted { summary });
         self.session_start("compact").await;
@@ -648,10 +640,7 @@ independent subtasks.\n\
         cfg.project_dir.display(),
         std::env::consts::OS,
         civil_date(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
         ),
     );
     if let Some(b) = git_branch(&cfg.cwd) {
@@ -663,7 +652,7 @@ independent subtasks.\n\
         (config::home().join(".claude/CLAUDE.md"), "~/.claude/CLAUDE.md"),
     ];
     for (path, label) in files.iter().filter(|_| !cfg.bare) {
-        if let Some(c) = read_capped(&path) {
+        if let Some(c) = read_capped(path) {
             p.push_str(&format!("\n# Project instructions ({label})\n{c}\n"));
         }
     }
@@ -687,7 +676,9 @@ answer and no code fence.";
 
 /// Tool-call syntax from other harnesses, or a fence that never closed.
 fn looks_like_tool_call(text: &str) -> bool {
-    text.contains("<invoke") || text.contains("<function_calls") || text.contains("<parameter name=")
+    text.contains("<invoke")
+        || text.contains("<function_calls")
+        || text.contains("<parameter name=")
         || text.lines().any(|l| matches!(l.trim(), "```bash" | "```sh" | "```shell"))
 }
 
@@ -958,7 +949,10 @@ mod tests {
         assert_eq!(first_action_end("```bash\nls\n``"), None);
         assert_eq!(first_action_end("text only"), None);
         let x = "<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>\n</invoke>\n<invoke name=\"bash\">";
-        assert_eq!(&x[..first_action_end(x).unwrap()], "<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>");
+        assert_eq!(
+            &x[..first_action_end(x).unwrap()],
+            "<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>"
+        );
         // a stray bare fence before the real block
         let s = "```\nnote\n```bash\necho hi\n```\nmore";
         assert_eq!(&s[..first_action_end(s).unwrap()], "```\nnote\n```bash\necho hi\n```\n");
@@ -1036,7 +1030,8 @@ mod tests {
     #[tokio::test]
     async fn exec_env_and_cwd() {
         let env = vec![("SLOP_SESSION_ID".to_string(), "abc".to_string())];
-        let r = run_command("echo $SLOP_SESSION_ID; pwd", Path::new("/usr"), &env, Duration::from_secs(5), &tok()).await;
+        let r =
+            run_command("echo $SLOP_SESSION_ID; pwd", Path::new("/usr"), &env, Duration::from_secs(5), &tok()).await;
         assert_eq!(r.output, "abc\n/usr\n");
     }
 
@@ -1054,8 +1049,10 @@ mod tests {
         let pid: i32 = r.output.trim().parse().unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         // killed child is reaped by init/subreaper eventually; a zombie still "exists"
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        assert!(!alive(pid) || stat.contains(") Z"), "background child survived: {stat}");
+        // `ps` state (Linux and macOS): empty = gone, Z = zombie
+        let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        assert!(!alive(pid) || stat.starts_with('Z'), "background child survived: {stat}");
     }
 
     #[tokio::test]

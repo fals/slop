@@ -128,15 +128,23 @@ pub fn default_model(p: Provider) -> &'static str {
 impl Config {
     pub fn load(cwd: PathBuf) -> Result<Config> {
         let project_dir = find_project_dir(&cwd);
-        let layers = [
-            read_file(&config_home().join("slop/config.toml"))?,
-            read_file(&project_dir.join(".slop/config.toml"))?,
-        ];
+        let layers =
+            [read_file(&config_home().join("slop/config.toml"))?, read_file(&project_dir.join(".slop/config.toml"))?];
         let mut f = FileConfig::default();
         for l in layers {
             macro_rules! take { ($($k:ident),*) => { $( if l.$k.is_some() { f.$k = l.$k; } )* } }
-            take!(provider, model, base_url, api_key_env, max_tokens, claude_bin, max_steps,
-                  command_timeout_secs, output_limit, compact_at_chars);
+            take!(
+                provider,
+                model,
+                base_url,
+                api_key_env,
+                max_tokens,
+                claude_bin,
+                max_steps,
+                command_timeout_secs,
+                output_limit,
+                compact_at_chars
+            );
         }
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let provider = match env("SLOP_PROVIDER") {

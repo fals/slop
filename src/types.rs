@@ -54,30 +54,70 @@ impl Usage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    SessionStarted { id: String, socket: String, cwd: String, model: String },
+    SessionStarted {
+        id: String,
+        socket: String,
+        cwd: String,
+        model: String,
+    },
     /// A user turn entered the transcript (typed, injected, or from a hook).
-    UserMessage { text: String },
+    UserMessage {
+        text: String,
+    },
     /// A resumed session's earlier transcript, sent once after SessionStarted.
-    Resumed { messages: Vec<Message> },
+    Resumed {
+        messages: Vec<Message>,
+    },
     TurnStarted,
     /// Streaming chunk of assistant text.
-    AssistantDelta { text: String },
+    AssistantDelta {
+        text: String,
+    },
     /// Full assistant message once the model call finished.
-    AssistantDone { text: String },
-    CommandStart { command: String },
-    CommandDone { command: String, output: String, exit_code: i32, truncated: bool },
+    AssistantDone {
+        text: String,
+    },
+    CommandStart {
+        command: String,
+    },
+    CommandDone {
+        command: String,
+        output: String,
+        exit_code: i32,
+        truncated: bool,
+    },
     /// Output of a hook shown to the user (context, block reasons, errors).
-    Hook { hook_event: String, text: String, blocking: bool },
-    Info { text: String },
-    Error { text: String },
+    Hook {
+        hook_event: String,
+        text: String,
+        blocking: bool,
+    },
+    Info {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
     /// The turn ended; `final_text` is the last assistant reply.
-    TurnDone { final_text: String },
-    ChildRegistered { id: String, socket: String },
-    ModelChanged { model: String },
+    TurnDone {
+        final_text: String,
+    },
+    ChildRegistered {
+        id: String,
+        socket: String,
+    },
+    ModelChanged {
+        model: String,
+    },
     /// After each model call: that call's usage and the session total.
-    Usage { last: Usage, total: Usage },
+    Usage {
+        last: Usage,
+        total: Usage,
+    },
     Cleared,
-    Compacted { summary: String },
+    Compacted {
+        summary: String,
+    },
     SessionEnded,
 }
 

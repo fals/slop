@@ -86,7 +86,17 @@ pub struct App {
 }
 
 fn clean(s: &str) -> String {
-    s.chars().flat_map(|c| if c == '\t' { vec![' '; 4] } else if c.is_control() { vec![] } else { vec![c] }).collect()
+    s.chars()
+        .flat_map(|c| {
+            if c == '\t' {
+                vec![' '; 4]
+            } else if c.is_control() {
+                vec![]
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 fn wrap(s: &str, width: usize) -> Vec<String> {
@@ -344,11 +354,8 @@ impl App {
         let Some(cand) = self.comp.get(self.comp_sel).cloned() else { return };
         let Some((start, _)) = tags::partial(&self.input[..self.cur]) else { return };
         let dir = cand.ends_with('/');
-        let mut rep = if cand.contains(' ') {
-            format!("@\"{cand}{}", if dir { "" } else { "\"" })
-        } else {
-            format!("@{cand}")
-        };
+        let mut rep =
+            if cand.contains(' ') { format!("@\"{cand}{}", if dir { "" } else { "\"" }) } else { format!("@{cand}") };
         if !dir {
             rep.push(' ');
         }
@@ -426,7 +433,8 @@ impl App {
             KeyCode::Down if shift => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Up | KeyCode::Down if popup => {
                 let n = self.comp.len();
-                self.comp_sel = if k.code == KeyCode::Down { (self.comp_sel + 1) % n } else { (self.comp_sel + n - 1) % n };
+                self.comp_sel =
+                    if k.code == KeyCode::Down { (self.comp_sel + 1) % n } else { (self.comp_sel + n - 1) % n };
             }
             KeyCode::Up if !self.input.contains('\n') => self.history_prev(),
             KeyCode::Down if !self.input.contains('\n') => self.history_next(),
@@ -739,7 +747,8 @@ impl App {
         if !self.comp.is_empty() {
             let n = self.comp.len().min(POPUP_ROWS).min(input.y as usize);
             if n > 0 {
-                let w = self.comp.iter().map(|c| c.width_sum() + 2).max().unwrap_or(10).clamp(10, area.width as usize) as u16;
+                let w = self.comp.iter().map(|c| c.width_sum() + 2).max().unwrap_or(10).clamp(10, area.width as usize)
+                    as u16;
                 let rect = Rect::new(input.x, input.y - n as u16, w, n as u16);
                 let off = (self.comp_sel + 1).saturating_sub(n);
                 let items: Vec<Line> = self
@@ -824,11 +833,7 @@ pub async fn run(handle: SessionHandle, cfg: Config) -> Result<()> {
     Ok(())
 }
 
-async fn event_loop(
-    term: &mut Term,
-    app: &mut App,
-    rx: &mut tokio::sync::broadcast::Receiver<Event>,
-) -> Result<()> {
+async fn event_loop(term: &mut Term, app: &mut App, rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Result<()> {
     use tokio::sync::broadcast::error::RecvError;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -951,8 +956,18 @@ mod tests {
         }
         let s = draw(&mut app, 80, 60);
         for needle in [
-            "› hello there", "I will list.", "```bash", "$ ls", "line12", "… 8 more lines", "[exit 2]",
-            "[PostToolUse] hooked", "some info", "error: boom", "sub-agent kid started", "model: other",
+            "› hello there",
+            "I will list.",
+            "```bash",
+            "$ ls",
+            "line12",
+            "… 8 more lines",
+            "[exit 2]",
+            "[PostToolUse] hooked",
+            "some info",
+            "error: boom",
+            "sub-agent kid started",
+            "model: other",
         ] {
             assert!(s.contains(needle), "missing {needle:?} in\n{s}");
         }

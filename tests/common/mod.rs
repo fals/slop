@@ -36,10 +36,7 @@ impl FakeModel {
     pub fn last_user(&self, i: usize) -> String {
         let r = self.requests.lock().unwrap();
         let msgs = r[i]["messages"].as_array().unwrap();
-        msgs.iter().rev().find(|m| m["role"] == "user").unwrap()["content"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
+        msgs.iter().rev().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap_or_default().to_string()
     }
 
     pub fn system(&self, i: usize) -> String {
@@ -104,11 +101,8 @@ impl Env {
         for d in ["home", "runtime", "data", "config", "project/.git"] {
             std::fs::create_dir_all(root.path().join(d)).unwrap();
         }
-        std::fs::set_permissions(
-            root.path().join("runtime"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
+        std::fs::set_permissions(root.path().join("runtime"), std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
         Env { root }
     }
     pub fn home(&self) -> PathBuf {

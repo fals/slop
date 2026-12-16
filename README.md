@@ -112,12 +112,7 @@ reproduce it.
 
 ## How it works
 
-```
- you ──► prompt ──► model ──► one ```bash block ──► bash -c ──► output ──┐
-                     ▲                                                    │
-                     └──────────── hooks (PreToolUse / PostToolUse) ◄─────┘
-          a reply with no bash block ends the turn
-```
+<a href="assets/diagrams/flow-claude.svg"><img src="assets/diagrams/flow-claude.svg" width="100%" alt="How a turn flows from you through hooks to the claude process and back through bash"></a>
 
 Details are in [docs/how-it-works.md](docs/how-it-works.md) and the design records in
 [docs/adr/](docs/adr/).
@@ -136,9 +131,12 @@ come with an ADR.
 
 ## Security
 
-slop runs model-written bash with your permissions and does not ask first. Read
-[SECURITY.md](SECURITY.md). slop never reads Claude Code's credentials: subscription
+slop runs model-written bash with your permissions and does not ask first. To confine
+it to your project, run it as `slop-nono`, inside a [nono](https://nono.sh) sandbox:
+see [docs/sandbox.md](docs/sandbox.md). Read [SECURITY.md](SECURITY.md). slop never reads Claude Code's credentials: subscription
 use goes only through the official `claude` binary.
+
+<a href="assets/diagrams/security-nono.svg"><img src="assets/diagrams/security-nono.svg" width="100%" alt="Security model: slop and every command it runs inside the nono sandbox, network through the nono proxy"></a>
 
 ## License
 

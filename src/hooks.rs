@@ -137,7 +137,13 @@ impl Hooks {
     /// Run every hook matching `event` (and `matcher_target`, e.g. tool name
     /// "Bash", SessionStart source, PreCompact trigger). `extra` holds the
     /// event-specific input fields merged into the common stdin JSON.
-    pub async fn run(&self, event: HookEvent, matcher_target: Option<&str>, extra: Value, ctx: &HookCtx) -> HookOutcome {
+    pub async fn run(
+        &self,
+        event: HookEvent,
+        matcher_target: Option<&str>,
+        extra: Value,
+        ctx: &HookCtx,
+    ) -> HookOutcome {
         let mut cmds: Vec<(&str, u64)> = Vec::new();
         for e in self.by_event.get(event.name()).into_iter().flatten().filter(|e| e.matches(matcher_target)) {
             for (c, t) in &e.commands {
@@ -171,7 +177,8 @@ impl Hooks {
 }
 
 async fn run_one(command: &str, timeout_secs: u64, input: &str, ctx: &HookCtx) -> Ran {
-    let mut r = Ran { command: command.to_string(), code: None, stdout: String::new(), stderr: String::new(), err: None };
+    let mut r =
+        Ran { command: command.to_string(), code: None, stdout: String::new(), stderr: String::new(), err: None };
     let child = tokio::process::Command::new("bash")
         .arg("-c")
         .arg(command)
@@ -234,7 +241,11 @@ fn fold(event: HookEvent, r: Ran, out: &mut HookOutcome, blocks: &mut Vec<String
         Some(0) => {}
         Some(2) => {
             let msg = r.stderr.trim();
-            blocks.push(if msg.is_empty() { format!("blocked by hook: {}", short(&r.command)) } else { msg.to_string() });
+            blocks.push(if msg.is_empty() {
+                format!("blocked by hook: {}", short(&r.command))
+            } else {
+                msg.to_string()
+            });
             return;
         }
         _ => {
@@ -319,9 +330,15 @@ mod tests {
             std::fs::write(&p, s).unwrap();
             p
         };
-        let a = w("a.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"a\"}'"}]}]}}"#);
+        let a = w(
+            "a.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"a\"}'"}]}]}}"#,
+        );
         let bad = w("b.json", "{nope");
-        let c = w("c.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"c\"}'"},{"type":"prompt","command":"x"}]}]}}"#);
+        let c = w(
+            "c.json",
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"c\"}'"},{"type":"prompt","command":"x"}]}]}}"#,
+        );
         let h = Hooks::load_from(&[a, bad, d.path().join("missing.json"), c]);
         assert!(!h.by_event.is_empty());
         let mut m = run(&h, HookEvent::Stop, None, &d).await.user_messages;
@@ -379,10 +396,12 @@ mod tests {
         let h = go("PreToolUse", r#"{"decision":"block","reason":"r1"}"#);
         assert_eq!(run(&h, HookEvent::PreToolUse, None, &d).await.block.as_deref(), Some("r1"));
 
-        let h = go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"r2"}}"#);
+        let h =
+            go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"r2"}}"#);
         assert_eq!(run(&h, HookEvent::PreToolUse, None, &d).await.block.as_deref(), Some("r2"));
 
-        let h = go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"rm"}}"#);
+        let h =
+            go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"rm"}}"#);
         let o = run(&h, HookEvent::PreToolUse, None, &d).await;
         assert!(o.block.as_deref().is_some_and(|b| b.contains("not run") && b.ends_with(": rm")), "{o:?}");
 

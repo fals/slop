@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="940" viewBox="0 0 1200 940" role="img" aria-labelledby="t d">
+  <title id="t">Security model: slop inside nono</title>
+  <desc id="d">Blueprint of slop running inside the nono sandbox: the host side (launcher, supervisor, proxy, real API keys), the kernel-enforced sandbox with the process chain and slop's own layers, the network path through the nono proxy, and the filesystem grants.</desc>
+  <defs>
+    <pattern id="g10" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path d="M10 0H0V10" fill="none" stroke="#d3e1ef" stroke-width="0.5"/>
+    </pattern>
+    <pattern id="g50" width="50" height="50" patternUnits="userSpaceOnUse">
+      <rect width="50" height="50" fill="url(#g10)"/>
+      <path d="M50 0H0V50" fill="none" stroke="#b9cee3" stroke-width="0.8"/>
+    </pattern>
+    <marker id="a" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="8" refX="12" refY="4" orient="auto">
+      <path d="M0 0.5L12 4L0 7.5z" fill="#2f6fb3"/>
+    </marker>
+    <marker id="ag" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="8" refX="12" refY="4" orient="auto">
+      <path d="M0 0.5L12 4L0 7.5z" fill="#3f8a5f"/>
+    </marker>
+    <marker id="blk" markerUnits="userSpaceOnUse" markerWidth="4" markerHeight="16" refX="2" refY="8" orient="auto">
+      <path d="M2 0V16" stroke="#b85c2e" stroke-width="3.5"/>
+    </marker>
+    <path id="sh" d="M0 0H16V9Q16 17 8 21Q0 17 0 9z"/>
+    <style>
+      text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 12px; fill: #1d3f66; }
+      .b { font-weight: 700; font-size: 13px; }
+      .h { font-weight: 700; font-size: 22px; letter-spacing: 2px; }
+      .cap { font-weight: 700; letter-spacing: 1.5px; fill: #2f6fb3; }
+      .o { fill: #b85c2e; }
+      .gr { fill: #3f8a5f; }
+      .n { font-weight: 700; text-anchor: middle; }
+      .box { fill: #fbfdff; stroke: #1d3f66; stroke-width: 1.2; }
+      .code { fill: #edf3fa; stroke: #1d3f66; stroke-width: 0.8; }
+      .sand { fill: #e4eef8; fill-opacity: 0.6; stroke: #1d3f66; stroke-width: 3.5; stroke-dasharray: 14 7; }
+      .dash { fill: none; stroke: #1d3f66; stroke-width: 1; stroke-dasharray: 5 4; }
+      .f { fill: none; stroke: #2f6fb3; stroke-width: 1.6; }
+      .fa { fill: none; stroke: #2f6fb3; stroke-width: 1.6; marker-end: url(#a); }
+      .ga { fill: none; stroke: #3f8a5f; stroke-width: 1.6; stroke-dasharray: 5 4; marker-end: url(#ag); }
+      .no { fill: none; stroke: #b85c2e; stroke-width: 1.6; marker-end: url(#blk); }
+      .c { fill: #fbfdff; stroke: #1d3f66; stroke-width: 1.2; }
+      .port { fill: #fbfdff; stroke: #1d3f66; stroke-width: 1.6; }
+      .shield { fill: #d9e7f5; stroke: #1d3f66; stroke-width: 1.3; }
+      .ln { fill: none; stroke: #1d3f66; stroke-width: 1.2; }
+    </style>
+  </defs>
+
+  <!-- paper, grid, border -->
+  <rect width="1200" height="940" fill="#f1f6fb"/>
+  <rect width="1200" height="940" fill="url(#g50)"/>
+  <rect x="8" y="8" width="1184" height="924" fill="none" stroke="#1d3f66" stroke-width="1.5"/>
+  <rect x="13" y="13" width="1174" height="914" fill="none" stroke="#1d3f66" stroke-width="0.5"/>
+
+  <!-- title -->
+  <text x="30" y="54" class="h">SECURITY MODEL: SLOP INSIDE NONO</text>
+  <text x="30" y="78">nono 0.84 (https://nono.sh). Outside the thick dashed frame: the host, your user.</text>
+
+  <!-- host, left: launcher and supervisor -->
+  <text x="30" y="110" class="cap">HOST</text>
+  <rect class="box" x="30" y="120" width="240" height="98"/>
+  <text x="42" y="143" class="b">slop-nono (launcher)</text>
+  <text x="42" y="161">picks the profile:</text>
+  <text x="57" y="176">slop or slop-claude</text>
+  <text x="42" y="192">creates slop's dirs</text>
+  <text x="42" y="208">nono run --profile …</text>
+  <circle class="c" cx="250" cy="140" r="9"/><text x="250" y="144" class="n">1</text>
+  <path class="fa" d="M150 218V254"/>
+  <circle class="c" cx="174" cy="236" r="9"/><text x="174" y="240" class="n">2</text>
+
+  <rect class="box" x="30" y="254" width="240" height="56"/>
+  <text x="42" y="277" class="b">nono supervisor</text>
+  <text x="42" y="296">starts slop in the sandbox</text>
+  <path class="fa" d="M270 282H330"/>
+  <circle class="c" cx="290" cy="282" r="9"/><text x="290" y="286" class="n">3</text>
+
+  <rect class="box" x="30" y="345" width="240" height="56"/>
+  <text x="42" y="368" class="b">rest of $HOME</text>
+  <text x="42" y="387">not reachable from inside</text>
+  <path class="no" d="M310 373H280"/>
+
+  <!-- legend -->
+  <text x="30" y="442" class="cap">LEGEND</text>
+  <rect class="box" x="30" y="452" width="240" height="168"/>
+  <path class="fa" d="M42 474H92"/><text x="104" y="478">allowed flow</text>
+  <path class="ga" d="M42 499H92"/><text x="104" y="503">only when granted</text>
+  <path class="no" d="M42 524H90"/><text x="104" y="528">denied</text>
+  <path d="M42 549H92" fill="none" stroke="#1d3f66" stroke-width="3.5" stroke-dasharray="14 7"/><text x="104" y="553">sandbox boundary</text>
+  <rect class="port" x="62" y="569" width="10" height="10"/><text x="104" y="578">port on the boundary</text>
+  <use href="#sh" class="shield" x="59" y="589"/><text x="104" y="604">slop's own layer</text>
+
+  <!-- sandbox -->
+  <rect class="sand" x="310" y="120" width="540" height="480"/>
+  <text x="330" y="146" class="b">nono sandbox: Landlock (Linux) / Seatbelt (macOS)</text>
+  <text x="330" y="164">kernel-enforced, inherited by every child process</text>
+
+  <rect class="box" x="330" y="257" width="240" height="50"/>
+  <text x="342" y="279" class="b">slop</text>
+  <text x="342" y="296">agent session</text>
+  <path class="fa" d="M450 307V327"/>
+  <rect class="box" x="330" y="327" width="240" height="36"/>
+  <text x="342" y="350" class="b">bash -c</text>
+  <path class="fa" d="M450 363V383"/>
+  <rect class="box" x="330" y="383" width="240" height="50"/>
+  <text x="342" y="405" class="b">commands the model writes</text>
+  <text x="342" y="422">git, tests, python…</text>
+  <path class="fa" d="M450 433V453"/>
+  <rect class="box" x="330" y="453" width="240" height="50"/>
+  <text x="342" y="475" class="b">slop -p (sub-agent)</text>
+  <text x="342" y="492">nested, same sandbox</text>
+
+  <path class="fa" d="M570 282H600"/>
+  <rect class="box" x="600" y="257" width="230" height="50"/>
+  <text x="612" y="279" class="b">claude</text>
+  <text x="612" y="296">claude-cli provider only</text>
+
+  <rect class="dash" x="600" y="327" width="230" height="176"/>
+  <text x="612" y="347" class="cap">SLOP'S OWN LAYERS</text>
+  <use href="#sh" class="shield" x="612" y="358"/>
+  <text x="640" y="368" font-weight="700">PreToolUse hooks</text>
+  <text x="640" y="384">policy per command</text>
+  <use href="#sh" class="shield" x="612" y="406"/>
+  <text x="640" y="416" font-weight="700">socket: owner-only</text>
+  <text x="640" y="432">dir 0700</text>
+  <use href="#sh" class="shield" x="612" y="454"/>
+  <text x="640" y="464" font-weight="700">never reads Claude Code</text>
+  <text x="640" y="480" font-weight="700">credentials</text>
+
+  <rect class="code" x="330" y="520" width="500" height="64"/>
+  <text x="342" y="540" font-weight="700">credential proxy (optional, API providers): env inside</text>
+  <text x="342" y="558">ANTHROPIC_API_KEY</text><text x="480" y="558">= placeholder token</text>
+  <text x="342" y="574">ANTHROPIC_BASE_URL</text><text x="480" y="574">→ the nono proxy</text>
+
+  <!-- ports -->
+  <rect class="port" x="305" y="277" width="10" height="10"/>
+  <rect class="port" x="305" y="368" width="10" height="10"/>
+  <rect class="port" x="845" y="205" width="10" height="10"/>
+  <rect class="port" x="845" y="478" width="10" height="10"/>
+  <rect class="port" x="575" y="595" width="10" height="10"/>
+  <text x="836" y="214" text-anchor="end">every outbound connection</text>
+
+  <!-- host, right: network -->
+  <text x="900" y="110" class="cap">HOST: NETWORK</text>
+  <rect class="box" x="900" y="120" width="270" height="56"/>
+  <text x="912" y="143" class="b">internet: allowlist only</text>
+  <text x="912" y="162">e.g. api.anthropic.com</text>
+  <path class="fa" d="M1035 196V176"/>
+  <circle class="c" cx="1058" cy="186" r="9"/><text x="1058" y="190" class="n">6</text>
+
+  <path class="fa" d="M855 210H900"/>
+  <circle class="c" cx="876" cy="210" r="9"/><text x="876" y="214" class="n">5</text>
+  <rect class="box" x="900" y="196" width="270" height="126"/>
+  <text x="912" y="219" class="b">nono proxy</text>
+  <text x="912" y="239">allowlist: "developer" profile</text>
+  <text x="912" y="255">LLM APIs, package registries,</text>
+  <text x="912" y="271">git hosts</text>
+  <text x="912" y="293">swaps the placeholder for the</text>
+  <text x="912" y="309">real key on the way out</text>
+
+  <path class="fa" d="M1035 350V322"/>
+  <rect class="box" x="900" y="350" width="270" height="72"/>
+  <text x="912" y="373" class="b">real API keys (--credential)</text>
+  <text x="912" y="392">stay on the host; without it</text>
+  <text x="912" y="410" class="o" font-weight="700">the key is in the sandbox env</text>
+
+  <path class="ga" d="M855 483H900"/>
+  <rect class="box" x="900" y="450" width="270" height="88"/>
+  <text x="912" y="473" class="b">localhost ports</text>
+  <text x="912" y="492">only when granted:</text>
+  <text x="912" y="508">--allow-connect-port</text>
+  <text x="912" y="526">e.g. Ollama 11434</text>
+
+  <!-- filesystem grants -->
+  <path class="fa" d="M580 605V650"/>
+  <circle class="c" cx="604" cy="628" r="9"/><text x="604" y="632" class="n">4</text>
+  <text x="30" y="640" class="cap">FILESYSTEM GRANTS</text>
+  <rect class="box" x="30" y="650" width="1140" height="150"/>
+  <rect x="30" y="650" width="1140" height="28" fill="#d9e7f5" stroke="#1d3f66" stroke-width="1.2"/>
+  <path class="ln" d="M315 650V800M600 650V800M885 650V800"/>
+  <rect x="42" y="659" width="10" height="10" fill="#3f8a5f"/>
+  <text x="60" y="669" class="b">READ-WRITE</text>
+  <rect x="327" y="659" width="10" height="10" fill="#fbfdff" stroke="#3f8a5f" stroke-width="2"/>
+  <text x="345" y="669" class="b">READ-ONLY</text>
+  <rect x="612" y="659" width="10" height="10" fill="#fbfdff" stroke="#2f6fb3" stroke-width="2"/>
+  <text x="630" y="669" class="b">CLAUDE-CLI PROFILE ONLY</text>
+  <rect x="897" y="659" width="10" height="10" fill="#b85c2e"/>
+  <text x="915" y="669" class="b o">DENIED</text>
+
+  <text x="42" y="700">project (current directory)</text>
+  <text x="42" y="718">~/.local/share/slop</text>
+  <text x="57" y="734">slop's transcripts</text>
+  <text x="42" y="752">$XDG_RUNTIME_DIR/slop</text>
+  <text x="57" y="768">control socket dir, 0700</text>
+
+  <text x="327" y="700">~/.config/slop</text>
+  <text x="327" y="718">~/.claude/settings.json</text>
+  <text x="327" y="736">~/.claude/skills</text>
+  <text x="342" y="752">hooks and skills</text>
+
+  <text x="612" y="700">~/.claude</text>
+  <text x="612" y="718">~/.claude.json</text>
+  <text x="612" y="736">the claude cache</text>
+  <text x="627" y="752">nono profile nolabs-ai/claude</text>
+
+  <text x="897" y="700">~/.ssh ~/.aws ~/.gnupg ~/.kube</text>
+  <text x="897" y="718">~/.docker ~/.netrc</text>
+  <text x="897" y="736">~/.git-credentials</text>
+  <text x="897" y="754">keychains, browser data,</text>
+  <text x="897" y="770">shell history and configs</text>
+  <text x="897" y="788">rest of $HOME: not reachable</text>
+
+  <!-- limits -->
+  <text x="30" y="850" class="cap">LIMITS</text>
+  <text x="96" y="850">No CPU or disk limits. Anything inside the project can still be changed,</text>
+  <text x="96" y="868">so commit first.</text>
+
+  <!-- title block -->
+  <rect class="box" x="900" y="830" width="270" height="80"/>
+  <path class="ln" d="M900 875H1170M1040 875V910"/>
+  <text x="912" y="858" class="b">SECURITY: SLOP INSIDE NONO</text>
+  <text x="912" y="898">slop v0.1.0</text>
+  <text x="1052" y="898">sheet 2/2</text>
+</svg>

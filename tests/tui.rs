@@ -21,9 +21,8 @@ impl Tui {
     }
 
     fn start_args(env: &Env, model: &FakeModel, extra_env: &[(&str, &str)], args: &[&str]) -> Tui {
-        let pty = native_pty_system()
-            .openpty(PtySize { rows: ROWS, cols: COLS, pixel_width: 0, pixel_height: 0 })
-            .unwrap();
+        let pty =
+            native_pty_system().openpty(PtySize { rows: ROWS, cols: COLS, pixel_width: 0, pixel_height: 0 }).unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_slop"));
         cmd.args(args);
         cmd.env_clear();
@@ -217,19 +216,11 @@ fn socket_inject_drives_the_session() {
     let start = Instant::now();
     while id.is_empty() && start.elapsed() < Duration::from_secs(10) {
         let out = env.command(&model).args(["ctl", "list"]).output().unwrap();
-        id = String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_string();
+        id = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or_default().to_string();
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!id.is_empty(), "no live session listed");
-    let out = env
-        .command(&model)
-        .args(["ctl", &id, "inject", "from", "the", "socket"])
-        .output()
-        .unwrap();
+    let out = env.command(&model).args(["ctl", &id, "inject", "from", "the", "socket"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     t.wait_for("injected reply ok");
     assert!(model.last_user(0).contains("from the socket"));

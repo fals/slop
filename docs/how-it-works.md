@@ -11,6 +11,8 @@ The terms used across these docs: a session is one run of `slop`. A turn starts 
 a user message and ends with the model's final reply. A step is one model call and
 the command it asks for.
 
+[![How a turn flows from you through hooks to the claude process and back through bash](../assets/diagrams/flow-claude.svg)](../assets/diagrams/flow-claude.svg)
+
 ## The loop
 
 For each user message:

@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run slop inside a nono sandbox (https://nono.sh):
+#   slop-nono [slop arguments...]
+# The project (current directory) is read-write; credentials, keychains, shell
+# history and the rest of $HOME are not reachable. slop's own state (transcripts,
+# config, control socket) is computed here the way slop computes it, created if
+# missing (nono drops grants for paths that do not exist yet) and granted.
+#
+# Environment:
+#   SLOP_NONO_PROFILE  slop | slop-claude | a profile path. Default: slop-claude
+#                      unless ANTHROPIC_* or OPENAI_API_KEY is set (as slop picks
+#                      its provider).
+#   SLOP_NONO_ARGS     extra `nono run` flags, e.g. "--allow-connect-port 11434"
+#                      for a local Ollama, or "--allow-domain my-proxy.example".
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+# profiles: next to this script (a checkout), else where install.sh put them
+[ -f "$here/slop.json" ] || here="${XDG_DATA_HOME:-$HOME/.local/share}/slop/nono"
+command -v nono >/dev/null 2>&1 || { echo "slop-nono: nono not found; install it: https://nono.sh" >&2; exit 127; }
+slop=$(command -v slop) || { echo "slop-nono: slop not found on PATH" >&2; exit 127; }
+
+profile=${SLOP_NONO_PROFILE:-}
+if [ -z "$profile" ]; then
+  if [ -n "${ANTHROPIC_API_KEY:-}${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_BASE_URL:-}${OPENAI_API_KEY:-}" ]; then
+    profile=slop
+  else
+    profile=slop-claude
+  fi
+fi
+case "$profile" in
+  slop | slop-claude) profile="$here/$profile.json" ;;
+esac
+case "$profile" in
+  */slop-claude.json)
+    if ! nono profile show nolabs-ai/claude >/dev/null 2>&1; then
+      echo "slop-nono: installing nono's Claude Code profile (nono pull nolabs-ai/claude)" >&2
+      nono pull nolabs-ai/claude >&2
+    fi ;;
+esac
+
+data="${XDG_DATA_HOME:-$HOME/.local/share}/slop"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/slop"
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then sock="$XDG_RUNTIME_DIR/slop"; else sock="/tmp/slop-$(id -u)"; fi
+mkdir -p "$data/sessions"
+mkdir -p -m 700 "$sock"
+chmod 700 "$sock"
+
+set -- --allow-cwd --read-file "$slop" --allow "$data" --allow-unix-socket-dir-bind "$sock" -- "$slop" "$@"
+[ -d "$config" ] && set -- --read "$config" "$@"
+# shellcheck disable=SC2086 # SLOP_NONO_ARGS is a list of flags
+exec nono run --profile "$profile" ${SLOP_NONO_ARGS:-} "$@"
