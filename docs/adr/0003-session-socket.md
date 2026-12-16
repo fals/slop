@@ -12,12 +12,14 @@ Requests:
 - `{"op":"inject","text":"..."}` -> queue a user message (runs when idle)
 - `{"op":"interrupt"}` -> cancel the current model call / command
 - `{"op":"subscribe"}` -> stream every event (`{"event":...}`) until disconnect
+- `{"op":"clear"}`, `{"op":"compact"}`, `{"op":"model","model":"..."}`
 - `{"op":"register_child","id":"...","socket":"..."}` -> used by nested agents
 
 Env exported to every bash command: `SLOP_SESSION_ID`, `SLOP_SOCKET`.
 Nested agents: the model runs `slop -p "task"` from bash. The child sees
 `SLOP_SOCKET` as its parent, registers itself, and streams its final answer to stdout.
-`slop ctl <socket|id> <op> [text]` is the CLI client so humans and agents can drive any
+Resuming a session emits `resumed` (the earlier transcript) after `session_started`.
+`slop ctl <socket|id> <op> [text]` (and `raw <json>`) is the CLI client so humans and agents can drive any
 session (`slop ctl list` lists live sockets).
 
 ## Consequences

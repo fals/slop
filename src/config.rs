@@ -105,6 +105,18 @@ fn default_provider() -> Provider {
     }
 }
 
+impl Config {
+    /// `--provider`: switching to another provider also switches to its default
+    /// model (a model name belongs to one provider), unless SLOP_MODEL names one.
+    /// The same provider keeps the configured model.
+    pub fn set_provider(&mut self, p: Provider) {
+        if p != self.model.provider && std::env::var_os("SLOP_MODEL").is_none_or(|v| v.is_empty()) {
+            self.model.model = default_model(p).into();
+        }
+        self.model.provider = p;
+    }
+}
+
 pub fn default_model(p: Provider) -> &'static str {
     match p {
         Provider::Anthropic => "claude-opus-5-5",
@@ -149,5 +161,31 @@ impl Config {
             project_dir,
             bare: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(provider: Provider, model: &str) -> Config {
+        let mut c = Config::load(std::env::temp_dir()).unwrap();
+        c.model.provider = provider;
+        c.model.model = model.into();
+        c
+    }
+
+    #[test]
+    fn provider_flag_keeps_the_model_of_the_same_provider() {
+        let mut c = cfg(Provider::ClaudeCli, "sonnet");
+        c.set_provider(Provider::ClaudeCli);
+        assert_eq!(c.model.model, "sonnet");
+    }
+
+    #[test]
+    fn provider_flag_switches_to_the_new_providers_default_model() {
+        let mut c = cfg(Provider::ClaudeCli, "sonnet");
+        c.set_provider(Provider::OpenAi);
+        assert_eq!((c.model.provider, c.model.model.as_str()), (Provider::OpenAi, "gpt-5"));
     }
 }

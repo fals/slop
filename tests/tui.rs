@@ -17,10 +17,15 @@ struct Tui {
 
 impl Tui {
     fn start(env: &Env, model: &FakeModel, extra_env: &[(&str, &str)]) -> Tui {
+        Tui::start_args(env, model, extra_env, &[])
+    }
+
+    fn start_args(env: &Env, model: &FakeModel, extra_env: &[(&str, &str)], args: &[&str]) -> Tui {
         let pty = native_pty_system()
             .openpty(PtySize { rows: ROWS, cols: COLS, pixel_width: 0, pixel_height: 0 })
             .unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_slop"));
+        cmd.args(args);
         cmd.env_clear();
         cmd.env("PATH", std::env::var("PATH").unwrap());
         for (k, v) in env.vars(model) {
@@ -242,5 +247,22 @@ fn slash_help_lists_commands() {
     let s = t.wait_for("/compact");
     assert!(s.contains("/clear"));
     assert_eq!(model.count(), 0, "slash commands must not hit the model");
+    t.quit();
+}
+
+#[test]
+fn continue_shows_the_earlier_conversation() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\necho earlier-output\n```", "Earlier answer."]);
+    let out = env.command(&model).args(["-p", "earlier question"]).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let t = Tui::start_args(&env, &model, &[], &["--continue"]);
+    t.wait_for_prompt();
+    let s = t.wait_for("resumed session");
+    for want in ["earlier question", "echo earlier-output", "Earlier answer."] {
+        assert!(s.contains(want), "missing {want:?}:\n{s}");
+    }
+    let s = t.wait_for("earlier-output\n");
+    assert!(!s.contains("<returncode>"), "observations render as command output:\n{s}");
     t.quit();
 }

@@ -47,7 +47,7 @@ are skipped):
 
 | Event | When | Matcher target | Extra input fields |
 |---|---|---|---|
-| `SessionStart` | Session start, resume, `/clear` | `source`: `startup`, `resume`, `clear` | `source` |
+| `SessionStart` | Session start, resume, `/clear`, after compaction | `source`: `startup`, `resume`, `clear`, `compact` | `source` |
 | `UserPromptSubmit` | Before a user message enters the transcript | (none: always matches) | `prompt` |
 | `PreToolUse` | Before each bash command | `Bash` | `tool_name`, `tool_input: {command, description}` |
 | `PostToolUse` | After each bash command | `Bash` | `tool_name`, `tool_input`, `tool_response: {stdout, stderr, exit_code, interrupted}` |
@@ -56,9 +56,11 @@ are skipped):
 | `SessionEnd` | Session shutdown | (none) | `reason: "exit"` |
 
 Every input also has `session_id`, `transcript_path`, `cwd` and `hook_event_name`.
-`tool_response.stdout` holds stdout and stderr merged (as the model sees them,
-truncated to `output_limit`); `stderr` is always empty. `description` is always
-empty.
+`tool_response.stdout` holds stdout and stderr merged, in the order they were written
+(as the model sees them, truncated to `output_limit`), so `stderr` is always empty:
+splitting the streams would lose their interleaving. `description` is empty: slop's
+only tool takes no description. Hook commands get `SLOP_SESSION_ID` and
+`CLAUDE_PROJECT_DIR`.
 
 `Notification` and `SubagentStop` are not emitted: slop has no permission prompts or
 idle notices.
@@ -89,10 +91,10 @@ On exit 0, a JSON object on stdout may contain:
 | Field | Effect |
 |---|---|
 | `decision: "block"` + `reason` | Block, as above |
-| `continue: false` + `stopReason` | `PreToolUse`: the command is not run and the turn ends with `stopReason` as the reply. `UserPromptSubmit`: the prompt is dropped. |
+| `continue: false` + `stopReason` | Ends the turn with `stopReason` as the reply. `PreToolUse`: the command is not run. `PostToolUse`: the command ran, its output is kept, no further model call. `UserPromptSubmit`: the prompt is dropped. `Stop`: wins over `decision: "block"`. |
 | `systemMessage` | Shown to the user |
 | `hookSpecificOutput.additionalContext` | Context for the model (see below) |
-| `hookSpecificOutput.permissionDecision` | `"deny"` blocks (reason from `permissionDecisionReason`); `"allow"` runs; `"ask"` runs and shows a notice, since slop has no permission prompt |
+| `hookSpecificOutput.permissionDecision` | `"deny"` blocks (reason from `permissionDecisionReason`); `"allow"` runs; `"ask"` is not run (the model is told why): slop has no permission prompt, so a command that needs a person's yes never runs unattended |
 | `hookSpecificOutput.updatedInput.command` | `PreToolUse`: run this command instead |
 
 Where context goes:
@@ -100,7 +102,7 @@ Where context goes:
 - `SessionStart`: held and prepended to the next user message as a
   `<system-reminder>` block.
 - `UserPromptSubmit`: appended to the prompt as a `<system-reminder>` block.
-- `PostToolUse`: appended to the command's output.
+- `PreToolUse`, `PostToolUse`: appended to the command's output.
 
 Hook output that reaches the user shows in the TUI in magenta as `[Event] text`, and
 with `-v` on stderr in headless mode.

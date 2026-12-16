@@ -286,6 +286,9 @@ impl Session {
             cwd: self.cfg.cwd.display().to_string(),
             model: self.cfg.model.model.clone(),
         });
+        if !self.msgs.is_empty() {
+            self.emit(Event::Resumed { messages: self.msgs.clone() });
+        }
         let source = if self.resume.is_some() { "resume" } else { "startup" };
         self.session_start(source).await;
     }
@@ -372,7 +375,8 @@ impl Session {
             }
             if blocks.is_empty() {
                 let out = self.hook(HookEvent::Stop, None, json!({ "stop_hook_active": stop_hook_active })).await;
-                if let Some(reason) = out.block {
+                // `continue: false` wins over `decision: block`: the turn ends.
+                if let Some(reason) = out.block.filter(|_| out.stop.is_none()) {
                     self.push(Message::user(reason));
                     stop_hook_active = true;
                     continue;
@@ -393,6 +397,8 @@ impl Session {
             if let Some(reason) = pre.stop {
                 return reason;
             }
+            obs_notes.extend(pre.additional_context);
+            let mut stop_after = None;
             let observation;
             if let Some(reason) = pre.block {
                 observation = format!("Command blocked by hook: {reason}");
@@ -439,6 +445,7 @@ impl Session {
                 }
                 obs_notes.extend(post.block);
                 obs_notes.extend(post.additional_context);
+                stop_after = post.stop;
                 observation = std::mem::take(&mut o);
                 if r.interrupted {
                     let mut obs = observation;
@@ -457,6 +464,9 @@ impl Session {
             let mut obs = observation;
             append_notes(&mut obs, &obs_notes);
             self.push(Message::user(obs));
+            if let Some(reason) = stop_after {
+                return reason;
+            }
         }
         self.error("step limit reached");
         String::new()
@@ -531,6 +541,7 @@ impl Session {
         ];
         self.rewrite_file();
         self.emit(Event::Compacted { summary });
+        self.session_start("compact").await;
         true
     }
 }

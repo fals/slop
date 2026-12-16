@@ -57,6 +57,8 @@ pub enum Event {
     SessionStarted { id: String, socket: String, cwd: String, model: String },
     /// A user turn entered the transcript (typed, injected, or from a hook).
     UserMessage { text: String },
+    /// A resumed session's earlier transcript, sent once after SessionStarted.
+    Resumed { messages: Vec<Message> },
     TurnStarted,
     /// Streaming chunk of assistant text.
     AssistantDelta { text: String },

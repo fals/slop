@@ -20,7 +20,8 @@ usage:
   slop [options] -p <prompt>  headless: run one task, print the final answer
   echo task | slop [options]  headless, prompt from stdin
   slop ctl list               list live sessions
-  slop ctl <id|socket> status|interrupt|subscribe|inject <text>
+  slop ctl <id|socket> status | interrupt | subscribe | inject <text> | clear |
+                       compact | model <name> | raw <json>
 
 options:
   --provider <anthropic|openai|claude-cli>
@@ -114,10 +115,7 @@ async fn run() -> Result<()> {
     let mut a = parse(&argv)?;
     let mut cfg = config::Config::load(std::env::current_dir()?)?;
     if let Some(p) = &a.provider {
-        cfg.model.provider = p.parse()?;
-        if std::env::var("SLOP_MODEL").is_err() {
-            cfg.model.model = config::default_model(cfg.model.provider).into();
-        }
+        cfg.set_provider(p.parse()?);
     }
     cfg.bare = a.bare;
     if let Some(m) = &a.model {

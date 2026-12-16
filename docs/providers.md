@@ -23,9 +23,10 @@ First match wins:
    - else: `claude-cli`
 
 The model is `--model`, else `SLOP_MODEL`, else `model` in config, else the
-provider's default above. Note: `--provider` on the command line resets the model to
-that provider's default unless `SLOP_MODEL` is set, so pass `--model` with it when you
-want a specific model.
+provider's default above. `--provider` on the command line keeps the configured model
+when it names the same provider; switching to another provider also switches to that
+provider's default model (a model name belongs to one provider), unless `--model` or
+`SLOP_MODEL` names one.
 
 ## claude-cli: your Claude Pro/Max plan
 
@@ -46,7 +47,8 @@ slop --provider claude-cli --model sonnet -p "fix the failing test"
   way the process has not seen (clear, compaction, resume, interrupt, error) the
   process is restarted and the earlier history is sent as its first message.
 - Model names are whatever `claude --model` accepts (`opus`, `sonnet`, a full id).
-- `--base-url` and `SLOP_BASE_URL` do not apply to this provider.
+- `--base-url` / `SLOP_BASE_URL` / `base_url` are passed to `claude` as
+  `ANTHROPIC_BASE_URL`, Claude Code's own setting for a proxy you run.
 - Use another `claude` binary with `claude_bin = "/path/to/claude"` in config.
 - Token usage is exact: it is the change in Claude Code's `modelUsage` totals per
   turn.

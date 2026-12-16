@@ -219,7 +219,12 @@ struct CliProc {
 
 impl CliProc {
     fn spawn(cfg: &ModelConfig, system: &str) -> Result<CliProc> {
-        let mut child = tokio::process::Command::new(&cfg.claude_bin)
+        let mut cmd = tokio::process::Command::new(&cfg.claude_bin);
+        // A user-run proxy: Claude Code's own setting, so its login is untouched.
+        if let Some(u) = &cfg.base_url {
+            cmd.env("ANTHROPIC_BASE_URL", u);
+        }
+        let mut child = cmd
             .args(cli_args(system, &cfg.model))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -817,6 +822,21 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         bin.to_string_lossy().into()
+    }
+
+    #[tokio::test]
+    async fn claude_cli_gets_base_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-claude");
+        std::fs::write(&bin, "#!/bin/sh\nread -r line\necho \"{\\\"type\\\":\\\"result\\\",\\\"is_error\\\":false,\\\"result\\\":\\\"$ANTHROPIC_BASE_URL\\\"}\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = cfg(Provider::ClaudeCli, String::new());
+        c.claude_bin = bin.to_string_lossy().into();
+        c.base_url = Some("http://proxy.local".into());
+        let m = Model::new(c).unwrap();
+        let a = m.complete("s", &[Message::user("x")], &mut |_| true, &CancellationToken::new()).await.unwrap();
+        assert_eq!(a, "http://proxy.local");
     }
 
     #[tokio::test]

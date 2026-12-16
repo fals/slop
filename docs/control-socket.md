@@ -130,6 +130,7 @@ Each event is an object with an `event` field:
 | `event` | Fields |
 |---|---|
 | `session_started` | `id`, `socket`, `cwd`, `model` |
+| `resumed` | `messages`: the earlier transcript (`role`, `content`), once, when resuming |
 | `user_message` | `text` (typed, injected, or from `/skill`) |
 | `turn_started` | |
 | `assistant_delta` | `text` (streamed chunk) |

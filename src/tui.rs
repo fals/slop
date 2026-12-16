@@ -37,6 +37,15 @@ enum Role {
     Ok,
 }
 
+/// `<returncode>N</returncode>\n<output>\n...\n</output>` (agent::format_observation),
+/// any trailing notes kept with the output.
+fn parse_observation(s: &str) -> Option<(i32, String)> {
+    let rest = s.strip_prefix("<returncode>")?;
+    let (code, rest) = rest.split_once("</returncode>\n<output>\n")?;
+    let out = rest.replacen("\n</output>", "", 1);
+    Some((code.parse().ok()?, out))
+}
+
 enum Block {
     User { text: String, attached: Vec<String>, queued: bool },
     Assistant { text: String, done: bool },
@@ -233,6 +242,18 @@ impl App {
                 } else {
                     self.blocks.push(Block::User { text, attached: vec![], queued: false });
                 }
+            }
+            Event::Resumed { messages } => {
+                for m in messages {
+                    self.blocks.push(match m.role {
+                        crate::types::Role::Assistant => Block::Assistant { text: m.content, done: true },
+                        crate::types::Role::User => match parse_observation(&m.content) {
+                            Some((code, output)) => Block::Out { output, code, truncated: false },
+                            None => Block::User { text: m.content, attached: vec![], queued: false },
+                        },
+                    });
+                }
+                self.blocks.push(Block::Info("resumed session".into()));
             }
             Event::TurnStarted => self.busy = true,
             Event::AssistantDelta { text } => match self.blocks.last_mut() {

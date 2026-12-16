@@ -238,3 +238,51 @@ fn reply_is_cut_after_the_first_command() {
     let assistant = r[1]["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "assistant").unwrap();
     assert_eq!(assistant["content"], "```bash\necho first\n```\n", "transcript keeps only the reply up to the command");
 }
+
+#[test]
+fn post_tool_use_continue_false_ends_the_turn_and_hooks_get_session_id() {
+    let env = Env::new();
+    let ids = env.root.path().join("ids");
+    env.write(
+        "project/.claude/settings.json",
+        &format!(
+            r#"{{"hooks":{{"PostToolUse":[{{"hooks":[{{"type":"command","command":"echo $SLOP_SESSION_ID >> {}; echo '{{\"continue\":false,\"stopReason\":\"halt\"}}'"}}]}}]}}}}"#,
+            ids.display()
+        ),
+    );
+    let model = FakeModel::start(&["```bash\necho a > ran\n```", "must not be asked"]);
+    let (stdout, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(env.project().join("ran").exists(), "the command itself runs");
+    assert_eq!(model.count(), 1, "no model call after continue:false");
+    assert_eq!(stdout.trim(), "halt");
+    assert!(!std::fs::read_to_string(&ids).unwrap().trim().is_empty(), "SLOP_SESSION_ID set");
+}
+
+#[test]
+fn stop_hook_continue_false_wins_over_block() {
+    let env = Env::new();
+    env.write(
+        "project/.claude/settings.json",
+        r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"decision\":\"block\",\"reason\":\"more\",\"continue\":false}'"}]}]}}"#,
+    );
+    let model = FakeModel::start(&["done", "must not be asked"]);
+    let (stdout, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert_eq!((stdout.trim(), model.count()), ("done", 1));
+}
+
+#[test]
+fn pre_tool_use_ask_does_not_run_and_context_reaches_the_model() {
+    let env = Env::new();
+    env.write(
+        "project/.claude/settings.json",
+        r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"grep -q marker && echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\"}}' || echo '{\"hookSpecificOutput\":{\"additionalContext\":\"PRE-CTX\"}}'"}]}]}}"#,
+    );
+    let model = FakeModel::start(&["```bash\ntouch marker\n```", "```bash\necho hi\n```", "fin"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(!env.project().join("marker").exists(), "ask must not run the command");
+    assert!(model.last_user(1).contains("not run"), "{}", model.last_user(1));
+    assert!(model.last_user(2).contains("PRE-CTX"), "{}", model.last_user(2));
+}

@@ -42,8 +42,8 @@ slop -c -p "now add the docs for it"
 
 Resuming starts a **new** session (new id, new transcript file) whose transcript
 begins with a copy of the old one; the old file is not changed. `SessionStart` hooks
-run with source `resume`. The model sees the full earlier conversation; the TUI does
-not redraw the earlier messages.
+run with source `resume`. The model sees the full earlier conversation, and the TUI
+shows it (a `resumed` event carries it to the TUI and to socket subscribers).
 
 ## Clear
 

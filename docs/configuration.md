@@ -24,7 +24,7 @@ All keys are top-level in `config.toml`.
 |---|---|---|
 | `provider` | auto (see [Providers](providers.md#how-the-provider-is-picked)) | `"claude-cli"`, `"anthropic"` or `"openai"` |
 | `model` | per provider: `opus`, `claude-opus-5-5`, `gpt-5` | Model name passed to the backend |
-| `base_url` | provider default | Endpoint for `anthropic` / `openai` (ignored by `claude-cli`) |
+| `base_url` | provider default | Endpoint for `anthropic` / `openai`; for `claude-cli`, passed to `claude` as `ANTHROPIC_BASE_URL` |
 | `api_key_env` | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY` | Name of the env var that holds the API key |
 | `max_tokens` | `16000` | Max output tokens per model call (HTTP backends) |
 | `claude_bin` | `"claude"` | Path of the official Claude Code binary for `claude-cli` |

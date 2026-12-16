@@ -177,6 +177,7 @@ async fn run_one(command: &str, timeout_secs: u64, input: &str, ctx: &HookCtx) -
         .arg(command)
         .current_dir(&ctx.cwd)
         .env("CLAUDE_PROJECT_DIR", &ctx.project_dir)
+        .env("SLOP_SESSION_ID", &ctx.session_id)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -266,9 +267,9 @@ fn fold(event: HookEvent, r: Ran, out: &mut HookOutcome, blocks: &mut Vec<String
         }
         match hs("permissionDecision") {
             Some("deny") => blocks.push(hs("permissionDecisionReason").unwrap_or("denied by hook").to_string()),
-            Some("ask") => out.user_messages.push(format!(
-                "{}: hook asked for confirmation (allowed){}",
-                short(&r.command),
+            // slop has no permission prompts: a command that needs a person's yes is not run.
+            Some("ask") => blocks.push(format!(
+                "a hook asked for the user's confirmation, and slop has no permission prompt, so the command was not run{}",
                 hs("permissionDecisionReason").map(|r| format!(": {r}")).unwrap_or_default()
             )),
             _ => {}
@@ -381,9 +382,9 @@ mod tests {
         let h = go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"r2"}}"#);
         assert_eq!(run(&h, HookEvent::PreToolUse, None, &d).await.block.as_deref(), Some("r2"));
 
-        let h = go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#);
+        let h = go("PreToolUse", r#"{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"rm"}}"#);
         let o = run(&h, HookEvent::PreToolUse, None, &d).await;
-        assert!(o.block.is_none() && o.user_messages.len() == 1);
+        assert!(o.block.as_deref().is_some_and(|b| b.contains("not run") && b.ends_with(": rm")), "{o:?}");
 
         let h = go("PostToolUse", r#"{"hookSpecificOutput":{"additionalContext":"ctx"}}"#);
         assert_eq!(run(&h, HookEvent::PostToolUse, None, &d).await.additional_context, vec!["ctx"]);
