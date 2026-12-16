@@ -1,0 +1,161 @@
+//! Headless end-to-end tests: real binary, fake model server.
+mod common;
+use common::{Env, FakeModel};
+use std::process::Stdio;
+
+fn run(env: &Env, model: &FakeModel, prompt: &str) -> (String, String, bool) {
+    let out = env
+        .command(model)
+        .args(["-v", "-p", prompt])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into(),
+        String::from_utf8_lossy(&out.stderr).into(),
+        out.status.success(),
+    )
+}
+
+#[test]
+fn runs_bash_block_and_returns_final_answer() {
+    let env = Env::new();
+    let model = FakeModel::start(&[
+        "Let me look.\n```bash\necho hello-from-bash && pwd\n```",
+        "All good: saw hello.",
+    ]);
+    let (stdout, stderr, ok) = run(&env, &model, "say hi");
+    assert!(ok, "stderr: {stderr}");
+    assert_eq!(stdout.trim(), "All good: saw hello.");
+    assert_eq!(model.count(), 2);
+    let obs = model.last_user(1);
+    assert!(obs.contains("hello-from-bash"), "observation: {obs}");
+    assert!(obs.contains("<returncode>0</returncode>"), "observation: {obs}");
+    assert!(obs.contains(&env.project().display().to_string()));
+    assert!(model.last_user(0).contains("say hi"));
+}
+
+#[test]
+fn nonzero_exit_code_is_reported() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\nexit 3\n```", "failed as expected"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(model.last_user(1).contains("<returncode>3</returncode>"));
+}
+
+#[test]
+fn system_prompt_lists_skills_and_agents_md() {
+    let env = Env::new();
+    env.write("project/AGENTS.md", "Always use tabs. MARKER-AGENTS");
+    env.write(
+        "project/.claude/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Deploy the app MARKER-SKILL\n---\nsteps",
+    );
+    let model = FakeModel::start(&["ok"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    let sys = model.system(0);
+    assert!(sys.contains("MARKER-AGENTS"), "{sys}");
+    assert!(sys.contains("MARKER-SKILL"), "{sys}");
+    assert!(sys.contains("deploy/SKILL.md"), "{sys}");
+}
+
+#[test]
+fn pre_tool_use_hook_blocks_command() {
+    let env = Env::new();
+    env.write(
+        "project/.claude/settings.json",
+        r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"grep -q forbidden && { echo 'no forbidden things' >&2; exit 2; } || exit 0"}]}]}}"#,
+    );
+    let model = FakeModel::start(&["```bash\necho forbidden > marker\n```", "ok, blocked"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(!env.project().join("marker").exists(), "command must not run");
+    assert!(model.last_user(1).contains("no forbidden things"), "{}", model.last_user(1));
+}
+
+#[test]
+fn user_prompt_submit_hook_adds_context_and_post_tool_use_runs() {
+    let env = Env::new();
+    let log = env.root.path().join("post.log");
+    env.write(
+        "project/.claude/settings.json",
+        &format!(
+            r#"{{"hooks":{{
+                "UserPromptSubmit":[{{"hooks":[{{"type":"command","command":"echo CTX-FROM-HOOK"}}]}}],
+                "PostToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"cat >> {}"}}]}}]
+            }}}}"#,
+            log.display()
+        ),
+    );
+    let model = FakeModel::start(&["```bash\necho ran\n```", "fin"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(model.last_user(0).contains("CTX-FROM-HOOK"));
+    let post = std::fs::read_to_string(&log).unwrap();
+    let v: serde_json::Value = serde_json::from_str(post.lines().next().unwrap()).unwrap();
+    assert_eq!(v["hook_event_name"], "PostToolUse");
+    assert_eq!(v["tool_name"], "Bash");
+    assert_eq!(v["tool_input"]["command"], "echo ran");
+}
+
+#[test]
+fn stop_hook_can_force_continuation() {
+    let env = Env::new();
+    // block the first stop only: the flag file records that it fired
+    let flag = env.root.path().join("stopped");
+    env.write(
+        "project/.claude/settings.json",
+        &format!(
+            r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"test -e {f} && exit 0; touch {f}; echo 'run the tests first' >&2; exit 2"}}]}}]}}}}"#,
+            f = flag.display()
+        ),
+    );
+    let model = FakeModel::start(&["I'm done", "tests ran, now done"]);
+    let (stdout, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "tests ran, now done");
+    assert!(model.last_user(1).contains("run the tests first"));
+}
+
+#[test]
+fn file_written_by_agent_persists_and_transcript_saved() {
+    let env = Env::new();
+    let model = FakeModel::start(&[
+        "```bash\ncat > notes.txt <<'X'\nline one\nX\n```",
+        "wrote it",
+    ]);
+    let (_, stderr, ok) = run(&env, &model, "write");
+    assert!(ok, "{stderr}");
+    assert_eq!(std::fs::read_to_string(env.project().join("notes.txt")).unwrap(), "line one\n");
+    let sessions = env.root.path().join("data/slop/sessions");
+    let n = std::fs::read_dir(sessions).unwrap().count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn socket_is_created_and_removed() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\nls \"$XDG_RUNTIME_DIR/slop\"; echo \"S=$SLOP_SOCKET\"\n```", "ok"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    let obs = model.last_user(1);
+    assert!(obs.contains(".sock"), "{obs}");
+    assert!(obs.contains("S=") && obs.contains("/slop/"), "{obs}");
+    let left: Vec<_> = std::fs::read_dir(env.runtime().join("slop")).unwrap().flatten().collect();
+    assert!(left.is_empty(), "socket not cleaned up: {left:?}");
+}
+
+#[test]
+fn nested_agent_answers_through_bash() {
+    let env = Env::new();
+    let bin = env!("CARGO_BIN_EXE_slop");
+    let first = format!("```bash\n{bin} -p 'count the files'\n```");
+    let model = FakeModel::start(&[&first, "CHILD-ANSWER-42", "parent saw child"]);
+    let (stdout, stderr, ok) = run(&env, &model, "delegate");
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "parent saw child");
+    assert!(model.last_user(1).contains("count the files"));
+    assert!(model.last_user(2).contains("CHILD-ANSWER-42"), "{}", model.last_user(2));
+}

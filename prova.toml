@@ -1,0 +1,17 @@
+# prova suites (https://github.com/fals/prova): `prova run <suite> --until done`.
+# unit: in-process tests of each module. e2e: the real binary against a fake
+# model server, headless and in a pseudo-terminal (TUI).
+
+[suite.default]
+run = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final"
+select = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final {filter}"
+
+[suite.unit]
+run = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final -E 'kind(bin)'"
+select = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final -E 'kind(bin)' {filter}"
+size = "small"
+
+[suite.e2e]
+run = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final -E 'kind(test)'"
+select = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json --message-format-version 0.1 --success-output final -E 'kind(test)' {filter}"
+size = "medium"

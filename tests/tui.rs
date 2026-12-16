@@ -1,0 +1,237 @@
+//! TUI tests: the real binary in a pseudo-terminal, screen parsed by vt100.
+mod common;
+use common::{Env, FakeModel};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const ROWS: u16 = 40;
+const COLS: u16 = 120;
+
+struct Tui {
+    parser: Arc<Mutex<vt100::Parser>>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+impl Tui {
+    fn start(env: &Env, model: &FakeModel, extra_env: &[(&str, &str)]) -> Tui {
+        let pty = native_pty_system()
+            .openpty(PtySize { rows: ROWS, cols: COLS, pixel_width: 0, pixel_height: 0 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_slop"));
+        cmd.env_clear();
+        cmd.env("PATH", std::env::var("PATH").unwrap());
+        for (k, v) in env.vars(model) {
+            cmd.env(k, v);
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        cmd.cwd(env.project());
+        let child = pty.slave.spawn_command(cmd).unwrap();
+        drop(pty.slave);
+        let mut reader = pty.master.try_clone_reader().unwrap();
+        let writer = pty.master.take_writer().unwrap();
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
+        let p = parser.clone();
+        std::thread::spawn(move || {
+            let _master = pty.master; // keep the pty open while reading
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                p.lock().unwrap().process(&buf[..n]);
+            }
+        });
+        Tui { parser, writer, child }
+    }
+
+    fn screen(&self) -> String {
+        self.parser.lock().unwrap().screen().contents()
+    }
+
+    fn wait_for(&self, needle: &str) -> String {
+        let start = Instant::now();
+        loop {
+            let s = self.screen();
+            if s.contains(needle) {
+                return s;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                panic!("timed out waiting for {needle:?}; screen:\n{s}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn type_str(&mut self, s: &str) {
+        for ch in s.chars() {
+            let mut b = [0u8; 4];
+            self.writer.write_all(ch.encode_utf8(&mut b).as_bytes()).unwrap();
+            self.writer.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn key(&mut self, bytes: &[u8]) {
+        self.writer.write_all(bytes).unwrap();
+        self.writer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    /// Foreground color of the first cell where `needle` appears on screen.
+    fn color_of(&self, needle: &str) -> Option<vt100::Color> {
+        let p = self.parser.lock().unwrap();
+        let screen = p.screen();
+        for row in 0..ROWS {
+            let line = screen.contents_between(row, 0, row, COLS);
+            if let Some(col) = line.find(needle) {
+                let col = line[..col].chars().count() as u16;
+                return screen.cell(row, col).map(|c| c.fgcolor());
+            }
+        }
+        None
+    }
+
+    fn quit(mut self) {
+        self.key(b"\x03");
+        self.key(b"\x03");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if self.child.try_wait().unwrap().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        panic!("slop did not exit on double Ctrl+C");
+    }
+}
+
+#[test]
+fn shows_prompt_and_runs_a_turn() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\necho tui-cmd-output\n```", "Finished the job."]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for("> ");
+    t.type_str("hello there");
+    t.key(b"\r");
+    t.wait_for("Finished the job.");
+    let s = t.wait_for("tui-cmd-output");
+    assert!(s.contains("hello there"));
+    assert!(s.contains("echo tui-cmd-output"));
+    t.quit();
+}
+
+#[test]
+fn uses_only_terminal_palette_colors() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\necho palette-check\n```", "done"]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for("> ");
+    t.type_str("colorful");
+    t.key(b"\r");
+    t.wait_for("palette-check");
+    t.wait_for("done");
+    let p = t.parser.lock().unwrap();
+    let screen = p.screen();
+    for row in 0..ROWS {
+        for col in 0..COLS {
+            if let Some(c) = screen.cell(row, col) {
+                for color in [c.fgcolor(), c.bgcolor()] {
+                    match color {
+                        vt100::Color::Default => {}
+                        vt100::Color::Idx(i) if i < 16 => {}
+                        other => panic!("non-palette color {other:?} at {row},{col}"),
+                    }
+                }
+            }
+        }
+    }
+    drop(p);
+    // user text is colored (cyan family), not default
+    assert_ne!(t.color_of("colorful"), Some(vt100::Color::Default));
+    t.quit();
+}
+
+#[test]
+fn no_color_disables_colors() {
+    let env = Env::new();
+    let model = FakeModel::start(&["plain reply"]);
+    let mut t = Tui::start(&env, &model, &[("NO_COLOR", "1")]);
+    t.wait_for("> ");
+    t.type_str("mono");
+    t.key(b"\r");
+    t.wait_for("plain reply");
+    assert_eq!(t.color_of("mono"), Some(vt100::Color::Default));
+    t.quit();
+}
+
+#[test]
+fn at_tag_completes_and_attaches_file() {
+    let env = Env::new();
+    env.write("project/src/widget.rs", "fn widget() { /* TAGGED-CONTENT */ }\n");
+    let model = FakeModel::start(&["got the file"]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for("> ");
+    t.type_str("explain @widg");
+    t.wait_for("src/widget.rs"); // completion popup
+    t.key(b"\t");
+    t.key(b"\r"); // close popup / accept if still open
+    let s = t.screen();
+    if !s.contains("got the file") {
+        t.key(b"\r");
+    }
+    t.wait_for("got the file");
+    let sent = model.last_user(0);
+    assert!(sent.contains("@src/widget.rs"), "{sent}");
+    assert!(sent.contains("TAGGED-CONTENT"), "{sent}");
+    t.quit();
+}
+
+#[test]
+fn socket_inject_drives_the_session() {
+    let env = Env::new();
+    let model = FakeModel::start(&["injected reply ok"]);
+    let t = Tui::start(&env, &model, &[]);
+    t.wait_for("> ");
+    // find the session via `slop ctl list`
+    let mut id = String::new();
+    let start = Instant::now();
+    while id.is_empty() && start.elapsed() < Duration::from_secs(10) {
+        let out = env.command(&model).args(["ctl", "list"]).output().unwrap();
+        id = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!id.is_empty(), "no live session listed");
+    let out = env
+        .command(&model)
+        .args(["ctl", &id, "inject", "from", "the", "socket"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    t.wait_for("injected reply ok");
+    assert!(model.last_user(0).contains("from the socket"));
+    t.quit();
+}
+
+#[test]
+fn slash_help_lists_commands() {
+    let env = Env::new();
+    let model = FakeModel::start(&[]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for("> ");
+    t.type_str("/help");
+    t.key(b"\r");
+    let s = t.wait_for("/compact");
+    assert!(s.contains("/clear"));
+    assert_eq!(model.count(), 0, "slash commands must not hit the model");
+    t.quit();
+}
