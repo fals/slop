@@ -23,6 +23,32 @@ impl Message {
     }
 }
 
+/// Token usage of model calls, as the provider reports it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// Uncached input tokens.
+    pub input: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    pub output: u64,
+    /// Number of model calls.
+    pub calls: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, o: Usage) {
+        self.input += o.input;
+        self.cache_write += o.cache_write;
+        self.cache_read += o.cache_read;
+        self.output += o.output;
+        self.calls += o.calls;
+    }
+    /// Every token processed, cached or not.
+    pub fn total(&self) -> u64 {
+        self.input + self.cache_write + self.cache_read + self.output
+    }
+}
+
 /// Everything observable about a session. Broadcast to the TUI, headless
 /// printer and socket subscribers. Serialized as `{"event":"<kind>",...}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +72,8 @@ pub enum Event {
     TurnDone { final_text: String },
     ChildRegistered { id: String, socket: String },
     ModelChanged { model: String },
+    /// After each model call: that call's usage and the session total.
+    Usage { last: Usage, total: Usage },
     Cleared,
     Compacted { summary: String },
     SessionEnded,

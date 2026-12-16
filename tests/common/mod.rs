@@ -81,6 +81,9 @@ fn serve(mut stream: TcpStream, replies: Arc<Mutex<Vec<String>>>, reqs: Arc<Mute
         let ev = serde_json::json!({"choices":[{"index":0,"delta":{"content":s}}]});
         sse.push_str(&format!("data: {ev}\n\n"));
     }
+    // usage chunk, as OpenAI sends with stream_options.include_usage
+    let usage = serde_json::json!({"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":40}}});
+    sse.push_str(&format!("data: {usage}\n\n"));
     sse.push_str("data: [DONE]\n\n");
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",

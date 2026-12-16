@@ -28,7 +28,8 @@ options:
   --base-url <url>            Anthropic- or OpenAI-compatible endpoint/proxy
   --continue                  resume the most recent session
   --resume <id>               resume a session by id
-  -v, --verbose               headless: stream commands and output to stderr
+  --bare                      no hooks, skills or AGENTS.md/CLAUDE.md
+  -v, --verbose               headless: commands, output and token usage on stderr
   -h, --help | -V, --version
 ";
 
@@ -41,6 +42,7 @@ struct Args {
     resume: Option<String>,
     cont: bool,
     verbose: bool,
+    bare: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Args> {
@@ -56,6 +58,7 @@ fn parse(argv: &[String]) -> Result<Args> {
             "--resume" => a.resume = Some(val(x)?),
             "--continue" | "-c" => a.cont = true,
             "-v" | "--verbose" => a.verbose = true,
+            "--bare" => a.bare = true,
             "-h" | "--help" => {
                 print!("{HELP}");
                 std::process::exit(0)
@@ -116,6 +119,7 @@ async fn run() -> Result<()> {
             cfg.model.model = config::default_model(cfg.model.provider).into();
         }
     }
+    cfg.bare = a.bare;
     if let Some(m) = &a.model {
         cfg.model.model = m.clone();
     }
@@ -153,6 +157,7 @@ async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -
     handle.send(Command::User(prompt));
     let mut err = std::io::stderr();
     let mut failed = None;
+    let mut usage = types::Usage::default();
     loop {
         let ev = match rx.recv().await {
             Ok(ev) => ev,
@@ -170,12 +175,16 @@ async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -
                 writeln!(err, "error: {text}")?;
                 failed = Some(text);
             }
+            Event::Usage { total, .. } => usage = total,
             Event::TurnDone { final_text } => {
                 println!("{final_text}");
                 break;
             }
             _ => {}
         }
+    }
+    if verbose {
+        writeln!(err, "usage: {}", serde_json::to_string(&usage)?)?;
     }
     handle.send(Command::Shutdown);
     // give the session a moment to run SessionEnd hooks and clean up

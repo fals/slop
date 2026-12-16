@@ -52,6 +52,8 @@ pub struct Config {
     pub cwd: PathBuf,
     /// Nearest ancestor of cwd containing .git, else cwd.
     pub project_dir: PathBuf,
+    /// `--bare`: no hooks, skills or instruction files (AGENTS.md, CLAUDE.md).
+    pub bare: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -145,6 +147,7 @@ impl Config {
             compact_at_chars: f.compact_at_chars.unwrap_or(400_000),
             cwd,
             project_dir,
+            bare: false,
         })
     }
 }

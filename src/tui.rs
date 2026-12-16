@@ -57,6 +57,7 @@ pub struct App {
     busy: bool,
     tick: usize,
     model: String,
+    usage: crate::types::Usage,
     session_id: String,
     socket: String,
     input: String,
@@ -150,6 +151,15 @@ fn truncate_width(s: &str, width: usize) -> String {
     out
 }
 
+/// 1234 -> "1.2k", 1234567 -> "1.2M".
+fn human(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
 impl App {
     pub fn new(handle: SessionHandle, cfg: Config) -> Self {
         let (busy, model, socket) = {
@@ -165,6 +175,7 @@ impl App {
             busy,
             tick: 0,
             model,
+            usage: Default::default(),
             socket,
             input: String::new(),
             cur: 0,
@@ -246,6 +257,7 @@ impl App {
             Event::ChildRegistered { id, .. } => {
                 self.blocks.push(Block::Hook { name: "sub-agent".into(), text: format!("sub-agent {id} started") })
             }
+            Event::Usage { total, .. } => self.usage = total,
             Event::ModelChanged { model } => {
                 self.blocks.push(Block::Ok(format!("model: {model}")));
                 self.model = model;
@@ -647,7 +659,12 @@ impl App {
         if self.busy {
             s.push_str(&format!("{} working, esc to interrupt | ", SPINNER[self.tick % SPINNER.len()]));
         }
-        s.push_str(&format!("{} | {} | {}", self.model, self.cfg.cwd.display(), self.session_id));
+        s.push_str(&self.model);
+        if self.usage.calls > 0 {
+            let u = &self.usage;
+            s.push_str(&format!(" | {} tok ({} cached)", human(u.total()), human(u.cache_read)));
+        }
+        s.push_str(&format!(" | {} | {}", self.cfg.cwd.display(), self.session_id));
         if !self.socket.is_empty() {
             s.push_str(&format!(" | {}", self.socket));
         }
@@ -853,6 +870,7 @@ mod tests {
             compact_at_chars: 1,
             cwd: cwd.to_path_buf(),
             project_dir: cwd.to_path_buf(),
+            bare: false,
         };
         (App::new(handle, cfg), rx)
     }

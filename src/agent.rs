@@ -103,6 +103,7 @@ struct Session {
     /// SessionStart context waiting for the next user message.
     pending_ctx: Vec<String>,
     resume: Option<PathBuf>,
+    usage: crate::types::Usage,
 }
 
 impl Session {
@@ -126,6 +127,7 @@ impl Session {
             file: None,
             pending_ctx: Vec::new(),
             resume: opts.resume,
+            usage: Default::default(),
         }
     }
 
@@ -139,6 +141,14 @@ impl Session {
 
     fn set_busy(&self, b: bool) {
         self.h.state.lock().unwrap().busy = b;
+    }
+
+    fn count_usage(&mut self, last: crate::types::Usage) {
+        if last == crate::types::Usage::default() {
+            return;
+        }
+        self.usage.add(last);
+        self.emit(Event::Usage { last, total: self.usage });
     }
 
     /// Append to the transcript and the JSONL file.
@@ -256,8 +266,12 @@ impl Session {
             self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
         }
 
-        self.hooks = Hooks::load(&self.cfg.project_dir);
-        let skills = skills::discover(&self.cfg.project_dir);
+        let (hooks, skills) = if self.cfg.bare {
+            (Hooks::default(), Vec::new())
+        } else {
+            (Hooks::load(&self.cfg.project_dir), skills::discover(&self.cfg.project_dir))
+        };
+        self.hooks = hooks;
         self.system = build_system(&self.cfg, &skills::prompt_section(&skills));
         self.make_model();
 
@@ -323,6 +337,8 @@ impl Session {
                 let _ = events.send(Event::AssistantDelta { text: t.to_string() });
             };
             let res = model.complete(&self.system, &self.msgs, &mut on_delta, token).await;
+            let last = model.last_usage();
+            self.count_usage(last);
             let text = match res {
                 Ok(t) => t,
                 Err(e) => {
@@ -475,6 +491,8 @@ impl Session {
         let token = if token.is_cancelled() { CancellationToken::new() } else { token };
         let mut sink = |_: &str| {};
         let res = model.complete(system, &[Message::user(ask)], &mut sink, &token).await;
+        let last = model.last_usage();
+        self.count_usage(last);
         let summary = match res {
             Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
             Ok(_) => {
@@ -605,7 +623,7 @@ independent subtasks.\n\
         (cfg.project_dir.join("CLAUDE.md"), "CLAUDE.md"),
         (config::home().join(".claude/CLAUDE.md"), "~/.claude/CLAUDE.md"),
     ];
-    for (path, label) in files {
+    for (path, label) in files.iter().filter(|_| !cfg.bare) {
         if let Some(c) = read_capped(&path) {
             p.push_str(&format!("\n# Project instructions ({label})\n{c}\n"));
         }
@@ -922,6 +940,7 @@ mod tests {
             compact_at_chars: 1,
             cwd: dir.path().to_path_buf(),
             project_dir: dir.path().to_path_buf(),
+            bare: false,
         };
         let s = build_system(&cfg, "SKILLS-SECTION");
         assert!(s.contains("ALWAYS-USE-TABS-MARKER"));

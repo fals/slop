@@ -159,3 +159,37 @@ fn nested_agent_answers_through_bash() {
     assert!(model.last_user(1).contains("count the files"));
     assert!(model.last_user(2).contains("CHILD-ANSWER-42"), "{}", model.last_user(2));
 }
+
+#[test]
+fn verbose_reports_token_usage() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\ntrue\n```", "ok"]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    let line = stderr.lines().find(|l| l.starts_with("usage: ")).expect(&stderr);
+    let u: serde_json::Value = serde_json::from_str(&line["usage: ".len()..]).unwrap();
+    assert_eq!(u["calls"], 2);
+    assert_eq!(u["input"], 120);
+    assert_eq!(u["cache_read"], 80);
+    assert_eq!(u["output"], 20);
+    assert_eq!(model.requests.lock().unwrap()[0]["stream_options"]["include_usage"], true);
+}
+
+#[test]
+fn bare_skips_hooks_skills_and_instructions() {
+    let env = Env::new();
+    env.write("project/AGENTS.md", "MARKER-AGENTS");
+    env.write("project/.claude/skills/x/SKILL.md", "---\nname: x\ndescription: MARKER-SKILL\n---\n");
+    env.write(
+        "project/.claude/settings.json",
+        r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"echo MARKER-HOOK"}]}]}}"#,
+    );
+    let model = FakeModel::start(&["ok"]);
+    let out = env.command(&model).args(["--bare", "-p", "x"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (sys, user) = (model.system(0), model.last_user(0));
+    for m in ["MARKER-AGENTS", "MARKER-SKILL"] {
+        assert!(!sys.contains(m), "{m} in system prompt");
+    }
+    assert!(!user.contains("MARKER-HOOK"), "hook ran: {user}");
+}

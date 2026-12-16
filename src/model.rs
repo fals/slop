@@ -1,7 +1,7 @@
 //! Model backends (ADR 0004): anthropic, openai-compatible, claude-cli.
 //! One entry point: stream assistant text for a system prompt + transcript.
 use crate::config::{ModelConfig, Provider};
-use crate::types::{Message, Role};
+use crate::types::{Message, Role, Usage};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -18,12 +18,15 @@ pub struct Model {
     http: reqwest::Client,
     /// claude-cli only: the session's long-lived Claude Code process.
     cli: tokio::sync::Mutex<Option<CliProc>>,
+    /// Usage of the last `complete` call.
+    last_usage: std::sync::Mutex<Usage>,
 }
 
 /// One parsed streaming event.
 #[derive(Debug, PartialEq)]
 enum Ev {
     Delta(String),
+    Usage(Usage),
     Done,
     Skip,
 }
@@ -44,7 +47,7 @@ impl Model {
             .connect_timeout(Duration::from_secs(30))
             .build()
             .context("building http client")?;
-        Ok(Self { cfg, http, cli: tokio::sync::Mutex::new(None) })
+        Ok(Self { cfg, http, cli: tokio::sync::Mutex::new(None), last_usage: Default::default() })
     }
 
     /// Streams text deltas to `on_delta`, returns the full text.
@@ -56,6 +59,7 @@ impl Model {
         on_delta: &mut (dyn FnMut(&str) + Send),
         cancel: &CancellationToken,
     ) -> Result<String> {
+        *self.last_usage.lock().unwrap() = Usage::default();
         if cancel.is_cancelled() {
             bail!("interrupted");
         }
@@ -64,8 +68,13 @@ impl Model {
         }
         let mut attempt = 0;
         loop {
-            match self.attempt_http(system, messages, on_delta, cancel).await {
-                Ok(t) => return Ok(t),
+            let mut usage = Usage::default();
+            match self.attempt_http(system, messages, on_delta, cancel, &mut usage).await {
+                Ok(t) => {
+                    usage.calls = 1;
+                    *self.last_usage.lock().unwrap() = usage;
+                    return Ok(t);
+                }
                 Err(Fail::Fatal(e)) => return Err(e),
                 Err(Fail::Retry(e)) if attempt >= MAX_RETRIES => return Err(e),
                 Err(Fail::Retry(_)) => {
@@ -80,12 +89,18 @@ impl Model {
         }
     }
 
+    /// Token usage reported for the last `complete` call (zero if none).
+    pub fn last_usage(&self) -> Usage {
+        *self.last_usage.lock().unwrap()
+    }
+
     async fn attempt_http(
         &self,
         system: &str,
         messages: &[Message],
         on_delta: &mut (dyn FnMut(&str) + Send),
         cancel: &CancellationToken,
+        usage: &mut Usage,
     ) -> Result<String, Fail> {
         let c = &self.cfg;
         let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -139,7 +154,7 @@ impl Model {
                 Fail::Fatal(e)
             });
         }
-        read_sse(resp, parse, on_delta, cancel).await
+        read_sse(resp, parse, on_delta, cancel, usage).await
     }
 
     /// claude-cli: one long-lived `claude -p --input-format stream-json`
@@ -175,6 +190,7 @@ impl Model {
             Ok(text) => {
                 proc.known = messages.to_vec();
                 proc.known.push(Message::assistant(text.clone()));
+                *self.last_usage.lock().unwrap() = proc.usage;
                 Ok(text)
             }
             Err(e) => {
@@ -193,6 +209,8 @@ struct CliProc {
     system: String,
     /// Transcript this process has seen, including its own replies.
     known: Vec<Message>,
+    /// Usage of the last turn.
+    usage: Usage,
 }
 
 impl CliProc {
@@ -228,6 +246,7 @@ impl CliProc {
             stderr,
             system: system.to_string(),
             known: Vec::new(),
+            usage: Usage::default(),
         })
     }
 
@@ -266,8 +285,9 @@ impl CliProc {
                     on_delta(&d);
                     text.push_str(&d);
                 }
-                CliEv::Result { text: t, is_error: true } => bail!("claude error: {t} {}", self.stderr()),
-                CliEv::Result { text: t, is_error: false } => {
+                CliEv::Result { text: t, is_error: true, .. } => bail!("claude error: {t} {}", self.stderr()),
+                CliEv::Result { text: t, is_error: false, usage } => {
+                    self.usage = Usage { calls: 1, ..usage };
                     if text.is_empty() {
                         on_delta(&t);
                         text = t;
@@ -300,6 +320,7 @@ async fn read_sse(
     parse: fn(&str) -> Result<Ev>,
     on_delta: &mut (dyn FnMut(&str) + Send),
     cancel: &CancellationToken,
+    usage: &mut Usage,
 ) -> Result<String, Fail> {
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
@@ -335,6 +356,7 @@ async fn read_sse(
                     on_delta(&d);
                     text.push_str(&d);
                 }
+                Ev::Usage(u) => usage.add(u),
                 Ev::Done => {
                     done = true;
                     break 'outer;
@@ -414,7 +436,20 @@ fn anthropic_body(model: &str, max_tokens: u32, system: &str, messages: &[Messag
 fn openai_body(model: &str, max_tokens: u32, system: &str, messages: &[Message]) -> Value {
     let mut msgs = vec![json!({"role": "system", "content": system})];
     msgs.extend(messages.iter().map(|m| json!({"role": role_str(m.role), "content": m.content})));
-    json!({"model": model, "max_tokens": max_tokens, "messages": msgs, "stream": true})
+    json!({"model": model, "max_tokens": max_tokens, "messages": msgs, "stream": true,
+           "stream_options": {"include_usage": true}})
+}
+
+/// Anthropic usage object (also used by Claude Code's `result` event).
+fn anthropic_usage(u: &Value) -> Usage {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Usage {
+        input: n("input_tokens"),
+        cache_write: n("cache_creation_input_tokens"),
+        cache_read: n("cache_read_input_tokens"),
+        output: n("output_tokens"),
+        calls: 0,
+    }
 }
 
 fn parse_anthropic(data: &str) -> Result<Ev> {
@@ -423,6 +458,8 @@ fn parse_anthropic(data: &str) -> Result<Ev> {
         Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
             Ev::Delta(v["delta"]["text"].as_str().unwrap_or_default().to_string())
         }
+        Some("message_start") => Ev::Usage(anthropic_usage(&v["message"]["usage"])),
+        Some("message_delta") => Ev::Usage(Usage { output: v["usage"]["output_tokens"].as_u64().unwrap_or(0), ..Default::default() }),
         Some("message_stop") => Ev::Done,
         Some("error") => bail!(
             "{}: {}",
@@ -441,6 +478,16 @@ fn parse_openai(data: &str) -> Result<Ev> {
     if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
         bail!("{}", e["message"].as_str().map(str::to_string).unwrap_or_else(|| e.to_string()));
     }
+    if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+        let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
+        let cached = u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+        return Ok(Ev::Usage(Usage {
+            input: prompt.saturating_sub(cached),
+            cache_read: cached,
+            output: u["completion_tokens"].as_u64().unwrap_or(0),
+            ..Default::default()
+        }));
+    }
     Ok(match v["choices"][0]["delta"]["content"].as_str() {
         Some(s) if !s.is_empty() => Ev::Delta(s.to_string()),
         _ => Ev::Skip,
@@ -450,7 +497,7 @@ fn parse_openai(data: &str) -> Result<Ev> {
 #[derive(Debug, PartialEq)]
 enum CliEv {
     Delta(String),
-    Result { text: String, is_error: bool },
+    Result { text: String, is_error: bool, usage: Usage },
     Skip,
 }
 
@@ -468,6 +515,7 @@ fn parse_cli_line(line: &str) -> CliEv {
         Some("result") => CliEv::Result {
             text: v["result"].as_str().unwrap_or_default().to_string(),
             is_error: v["is_error"].as_bool().unwrap_or(false),
+            usage: anthropic_usage(&v["usage"]),
         },
         _ => CliEv::Skip,
     }
@@ -563,12 +611,16 @@ mod tests {
         assert_eq!(parse_cli_line(r#"{"type":"system","subtype":"init"}"#), CliEv::Skip);
         assert_eq!(parse_cli_line("garbage"), CliEv::Skip);
         assert_eq!(
-            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done"}"#),
-            CliEv::Result { text: "done".into(), is_error: false }
+            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done","usage":{"input_tokens":2,"cache_creation_input_tokens":500,"cache_read_input_tokens":7,"output_tokens":9}}"#),
+            CliEv::Result {
+                text: "done".into(),
+                is_error: false,
+                usage: Usage { input: 2, cache_write: 500, cache_read: 7, output: 9, calls: 0 }
+            }
         );
         assert_eq!(
             parse_cli_line(r#"{"type":"result","is_error":true,"result":"x"}"#),
-            CliEv::Result { text: "x".into(), is_error: true }
+            CliEv::Result { text: "x".into(), is_error: true, usage: Usage::default() }
         );
     }
 
