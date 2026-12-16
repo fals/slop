@@ -1,12 +1,11 @@
 # Getting started
 
-This page takes you from a clone of the repository to a first task, in the TUI or
-headless.
+This page takes you from installing slop to a first task, in the TUI or headless.
 
 ## Requirements
 
 - Linux or macOS, with `bash` on `PATH`. slop uses Unix sockets and process groups.
-- A recent stable Rust toolchain to build it (edition 2024).
+- To build from source only: a recent stable Rust toolchain (edition 2024).
 - A model backend. With a Claude Pro or Max plan, the simplest is the official
   `claude` binary, logged in. For API keys and local models see
   [Providers](providers.md).
@@ -15,16 +14,49 @@ headless.
 
 ## Install
 
-```sh
-git clone https://github.com/fals/slop && cd slop
-cargo install --path .          # installs `slop` into ~/.cargo/bin
-```
-
-Or build without installing:
+Linux (x86_64, aarch64) and macOS (Apple silicon, Intel):
 
 ```sh
-cargo build --release           # binary at target/release/slop
+curl -fsSL https://raw.githubusercontent.com/fals/slop/main/install.sh | sh
 ```
+
+The script downloads the release tarball for your platform, checks its SHA-256
+checksum, and installs:
+
+- `slop` into `~/.local/bin`;
+- `slop-nono`, the launcher for the [nono sandbox](sandbox.md), next to it, and its
+  profiles into `~/.local/share/slop/nono`.
+
+It ends with what is left to do: a `PATH` line when the directory is not on it, and a
+note when no `claude` binary or API key is found.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `SLOP_VERSION` | the latest release | a tag to install, such as `v0.1.0` |
+| `SLOP_INSTALL_DIR` | `~/.local/bin` | where `slop` and `slop-nono` go |
+| `SLOP_DOWNLOAD_URL` | GitHub releases | a mirror that serves the same tarballs |
+
+The Linux binaries are static (musl), so they run on any distribution. The
+[releases page](https://github.com/fals/slop/releases) has every tarball and its
+`.sha256` file.
+
+### Docker
+
+The image `ghcr.io/fals/slop` (amd64 and arm64) holds only the static binary. slop
+runs `bash`, so copy it into an image that has it:
+
+```dockerfile
+COPY --from=ghcr.io/fals/slop:v0.1.0 /slop /usr/local/bin/slop
+```
+
+### From source
+
+```sh
+cargo install --git https://github.com/fals/slop      # into ~/.cargo/bin
+```
+
+Or from a clone: `cargo install --path .`, or `cargo build --release` for a binary at
+`target/release/slop`.
 
 Check it:
 

@@ -2,7 +2,8 @@
 # Installs the slop binary from the GitHub release.
 #   curl -fsSL https://raw.githubusercontent.com/fals/slop/main/install.sh | sh
 # Environment: SLOP_VERSION (a tag such as v0.1.0; default: the latest
-# release), SLOP_INSTALL_DIR (default: ~/.local/bin).
+# release), SLOP_INSTALL_DIR (default: ~/.local/bin), SLOP_DOWNLOAD_URL (a
+# mirror of the release files). Not SLOP_BASE_URL: that is slop's model endpoint.
 set -eu
 
 repo=fals/slop
@@ -20,8 +21,8 @@ case "$(uname -m)" in
   *) echo "slop: unsupported CPU $(uname -m)" >&2; exit 1 ;;
 esac
 asset="slop-$arch-$os.tar.gz"
-if [ -n "${SLOP_BASE_URL:-}" ]; then
-  base=$SLOP_BASE_URL # a mirror, or CI testing this script
+if [ -n "${SLOP_DOWNLOAD_URL:-}" ]; then
+  base=$SLOP_DOWNLOAD_URL # a mirror, or CI testing this script
 elif [ "$version" = latest ]; then
   base="https://github.com/$repo/releases/latest/download"
 else
@@ -62,7 +63,7 @@ if [ -d "$tmp/slop-$arch-$os/nono" ]; then
 fi
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) echo "slop: add $dir to your PATH" ;;
+  *) echo "slop: $dir is not on your PATH; add it in your shell profile: export PATH=\"$dir:\$PATH\"" ;;
 esac
 command -v claude >/dev/null 2>&1 || echo "slop: no \`claude\` found: install Claude Code for the claude-cli provider, or set ANTHROPIC_API_KEY / OPENAI_API_KEY"
 echo "next: cd your-project && slop"

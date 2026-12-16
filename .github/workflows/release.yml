@@ -69,7 +69,7 @@ jobs:
       # install.sh picks the tarball of the platform it runs on.
       - name: Install script on this platform
         run: |
-          SLOP_BASE_URL="file://$PWD" SLOP_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          SLOP_DOWNLOAD_URL="file://$PWD" SLOP_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           "$RUNNER_TEMP/bin/slop" --version
       - uses: actions/upload-artifact@v4
         with:
