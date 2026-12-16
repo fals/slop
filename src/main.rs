@@ -137,10 +137,13 @@ async fn run() -> Result<()> {
     handle.state.lock().unwrap().socket = sock.display().to_string();
     socket::register_with_parent(&id, &sock.display().to_string()).await;
 
-    match a.prompt {
+    let result = match a.prompt {
         Some(p) => headless(handle, p, a.verbose).await,
         None => tui::run(handle, cfg).await,
-    }
+    };
+    // The socket task may not get to run its cleanup before the process exits.
+    let _ = std::fs::remove_file(&sock);
+    result
 }
 
 /// Run one task. Final answer on stdout; progress on stderr with -v.

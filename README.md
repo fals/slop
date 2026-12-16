@@ -29,3 +29,19 @@ We must support Claude hooks by design as they are too important to let it go.
 ## Testing
 
 Slop should use <https://github.com/fals/prova> from zero and use TUI testing to ensure it works.
+
+## Usage
+
+```sh
+cargo build --release            # target/release/slop
+slop                             # TUI (@path tags, /help)
+slop -p "fix the failing test"   # headless; final answer on stdout, -v for progress
+slop ctl list                    # live sessions; slop ctl <id> inject|interrupt|subscribe|status
+```
+
+Backends (ADR 0004): `--provider claude-cli` (official `claude` binary, your own
+login/plan), `anthropic` (API key or `ANTHROPIC_BASE_URL` proxy), `openai`
+(any OpenAI-compatible `--base-url`). Config: `~/.config/slop/config.toml`,
+`.slop/config.toml`, `SLOP_PROVIDER` / `SLOP_MODEL` / `SLOP_BASE_URL`.
+
+Tests: `prova run default --until done` (see AGENTS.md).

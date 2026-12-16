@@ -9,7 +9,7 @@ Hooks are read from the same files and format as Claude Code:
 Shape: `hooks.<Event>[] = { matcher?, hooks: [{type:"command", command, timeout?}] }`.
 
 Events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd,
-PreCompact, Notification. The tool name is always `Bash`, `tool_input = {command, description}`.
+PreCompact. (Notification is not emitted: slop has no permission prompts or idle notices.) The tool name is always `Bash`, `tool_input = {command, description}`.
 Input JSON on stdin: `session_id, transcript_path, cwd, hook_event_name, ...` per event.
 Matcher is a regex on tool name (empty / `*` = all).
 

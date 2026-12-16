@@ -53,15 +53,24 @@ impl Tui {
         self.parser.lock().unwrap().screen().contents()
     }
 
+    /// Wait until the input prompt (`>` at column 0) is drawn.
+    fn wait_for_prompt(&self) {
+        self.wait_until("input prompt", |s| s.lines().any(|l| l == ">" || l.starts_with("> ")));
+    }
+
     fn wait_for(&self, needle: &str) -> String {
+        self.wait_until(needle, |s| s.contains(needle))
+    }
+
+    fn wait_until(&self, what: &str, ok: impl Fn(&str) -> bool) -> String {
         let start = Instant::now();
         loop {
             let s = self.screen();
-            if s.contains(needle) {
+            if ok(&s) {
                 return s;
             }
             if start.elapsed() > Duration::from_secs(15) {
-                panic!("timed out waiting for {needle:?}; screen:\n{s}");
+                panic!("timed out waiting for {what:?}; screen:\n{s}");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -116,7 +125,7 @@ fn shows_prompt_and_runs_a_turn() {
     let env = Env::new();
     let model = FakeModel::start(&["```bash\necho tui-cmd-output\n```", "Finished the job."]);
     let mut t = Tui::start(&env, &model, &[]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     t.type_str("hello there");
     t.key(b"\r");
     t.wait_for("Finished the job.");
@@ -131,7 +140,7 @@ fn uses_only_terminal_palette_colors() {
     let env = Env::new();
     let model = FakeModel::start(&["```bash\necho palette-check\n```", "done"]);
     let mut t = Tui::start(&env, &model, &[]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     t.type_str("colorful");
     t.key(b"\r");
     t.wait_for("palette-check");
@@ -162,7 +171,7 @@ fn no_color_disables_colors() {
     let env = Env::new();
     let model = FakeModel::start(&["plain reply"]);
     let mut t = Tui::start(&env, &model, &[("NO_COLOR", "1")]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     t.type_str("mono");
     t.key(b"\r");
     t.wait_for("plain reply");
@@ -176,7 +185,7 @@ fn at_tag_completes_and_attaches_file() {
     env.write("project/src/widget.rs", "fn widget() { /* TAGGED-CONTENT */ }\n");
     let model = FakeModel::start(&["got the file"]);
     let mut t = Tui::start(&env, &model, &[]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     t.type_str("explain @widg");
     t.wait_for("src/widget.rs"); // completion popup
     t.key(b"\t");
@@ -197,7 +206,7 @@ fn socket_inject_drives_the_session() {
     let env = Env::new();
     let model = FakeModel::start(&["injected reply ok"]);
     let t = Tui::start(&env, &model, &[]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     // find the session via `slop ctl list`
     let mut id = String::new();
     let start = Instant::now();
@@ -227,7 +236,7 @@ fn slash_help_lists_commands() {
     let env = Env::new();
     let model = FakeModel::start(&[]);
     let mut t = Tui::start(&env, &model, &[]);
-    t.wait_for("> ");
+    t.wait_for_prompt();
     t.type_str("/help");
     t.key(b"\r");
     let s = t.wait_for("/compact");

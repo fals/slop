@@ -15,7 +15,6 @@ pub enum HookEvent {
     Stop,
     SessionEnd,
     PreCompact,
-    Notification,
 }
 
 impl HookEvent {
@@ -28,7 +27,6 @@ impl HookEvent {
             HookEvent::Stop => "Stop",
             HookEvent::SessionEnd => "SessionEnd",
             HookEvent::PreCompact => "PreCompact",
-            HookEvent::Notification => "Notification",
         }
     }
 }
@@ -169,10 +167,6 @@ impl Hooks {
             out.block = Some(blocks.join("\n"));
         }
         out
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_event.is_empty()
     }
 }
 
