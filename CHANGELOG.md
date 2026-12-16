@@ -21,6 +21,10 @@ First release.
   `SessionEnd`, with exit code 2 and JSON decisions. (ADR 0005)
 - Skills: `SKILL.md` discovery. Only the name and description go into the prompt.
   (ADR 0002)
+- CLI: stdout holds only the result. Exit codes are 0 done, 1 failed, 2 usage
+  error. A usage error names the slop command for what was asked, a failed
+  headless turn ends with the `next: slop --resume <id>` command, and `--help`
+  lists examples, environment variables and exit codes.
 - Control socket: one Unix socket per session with the ops `inject`, `interrupt`,
   `subscribe`, `status`, `clear`, `compact` and `model`, the `slop ctl` client, and
   nested agents. Integrations use the socket; there is no plugin system.

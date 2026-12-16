@@ -271,3 +271,55 @@ fn pre_tool_use_ask_does_not_run_and_context_reaches_the_model() {
     assert!(model.last_user(1).contains("not run"), "{}", model.last_user(1));
     assert!(model.last_user(2).contains("PRE-CTX"), "{}", model.last_user(2));
 }
+
+fn exit_of(c: &mut std::process::Command) -> (i32, String, String) {
+    let out = c.stdin(Stdio::null()).output().unwrap();
+    let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code().unwrap(), s(&out.stdout), s(&out.stderr))
+}
+
+#[test]
+fn usage_errors_exit_2_and_name_the_slop_command() {
+    let env = Env::new();
+    let model = FakeModel::start(&[]);
+    for (args, hint) in [
+        (&["fix", "the", "tests"][..], "slop -p \"<task>\""),
+        (&["list"][..], "slop ctl list"),
+        (&["resume"][..], "slop --continue"),
+        (&["-p"][..], "-p needs a value"),
+        (&["--resume", "../x"][..], "is not a session id"),
+        (&["--provider", "nope", "-p", "x"][..], "unknown provider"),
+        (&["ctl"][..], "usage: slop ctl list"),
+        (&["ctl", "abc", "frob"][..], "unknown op `frob`"),
+    ] {
+        let (code, out, err) = exit_of(env.command(&model).args(args));
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains(hint), "{args:?}: {err}");
+        assert!(out.is_empty(), "{args:?}: {out}");
+    }
+    assert_eq!(model.count(), 0);
+}
+
+#[test]
+fn failed_task_exits_1_and_ends_with_the_resume_command() {
+    let env = Env::new();
+    let model = FakeModel::start(&[]);
+    let (code, out, err) = exit_of(env.command(&model).env("SLOP_BASE_URL", "http://127.0.0.1:9").args(["-p", "hi"]));
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
+    let last = err.lines().last().unwrap_or_default();
+    assert!(last.starts_with("next: slop --resume ") && last.ends_with("-p \"<what to do now>\""), "{err}");
+    let id = last.split_whitespace().nth(3).unwrap();
+    assert!(env.root.path().join(format!("data/slop/sessions/{id}.jsonl")).exists(), "{err}");
+}
+
+#[test]
+fn ctl_on_a_missing_session_points_to_ctl_list() {
+    let env = Env::new();
+    let model = FakeModel::start(&[]);
+    let (code, _, err) = exit_of(env.command(&model).args(["ctl", "nope", "status"]));
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("no live session `nope`") && err.trim_end().ends_with("next: slop ctl list"), "{err}");
+    let (code, out, err) = exit_of(env.command(&model).args(["ctl", "list"]));
+    assert_eq!((code, out.as_str(), err.trim()), (0, "", "no live sessions"));
+}

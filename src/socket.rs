@@ -242,32 +242,38 @@ const USAGE: &str = "usage: slop ctl list\n       slop ctl <id|socket> status|in
 /// `slop ctl list | <id|socket> status|interrupt|subscribe|inject <text>`
 pub async fn ctl(args: &[String]) -> Result<()> {
     match args {
-        [] => bail!("{USAGE}"),
         [l] if l == "list" => list().await,
-        [_] => bail!("{USAGE}"),
+        [] | [_] => Err(crate::Usage(USAGE.into()).into()),
         [target, op, rest @ ..] => {
             let socket =
                 if target.contains('/') { PathBuf::from(target) } else { socket_dir().join(format!("{target}.sock")) };
-            run_op(&socket, op, rest).await
+            run_op(target, &socket, op, rest).await
         }
     }
 }
 
 async fn list() -> Result<()> {
     let dir = socket_dir();
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Ok(()) };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        eprintln!("no live sessions");
+        return Ok(());
+    };
     let mut paths: Vec<PathBuf> =
         rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "sock")).collect();
     paths.sort();
+    let mut live = 0;
     for p in paths {
         match request(&p, r#"{"op":"status"}"#).await {
-            Ok(v) => println!(
-                "{}  {}  {}  {}",
-                v["id"].as_str().unwrap_or("?"),
-                if v["busy"] == true { "busy" } else { "idle" },
-                v["model"].as_str().unwrap_or("?"),
-                v["cwd"].as_str().unwrap_or("?")
-            ),
+            Ok(v) => {
+                live += 1;
+                println!(
+                    "{}  {}  {}  {}",
+                    v["id"].as_str().unwrap_or("?"),
+                    if v["busy"] == true { "busy" } else { "idle" },
+                    v["model"].as_str().unwrap_or("?"),
+                    v["cwd"].as_str().unwrap_or("?")
+                )
+            }
             Err(e) => {
                 let refused = e.downcast_ref::<std::io::Error>().is_some_and(|e| {
                     matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound)
@@ -278,19 +284,31 @@ async fn list() -> Result<()> {
             }
         }
     }
+    if live == 0 {
+        // stderr, so a script reading the ids from stdout sees none
+        eprintln!("no live sessions");
+    }
     Ok(())
 }
 
-async fn run_op(socket: &Path, op: &str, rest: &[String]) -> Result<()> {
+/// Fails, pointing to `slop ctl list`, when the target has no socket.
+fn live(target: &str, socket: &Path) -> Result<()> {
+    if !socket.exists() {
+        bail!("no live session `{target}` (no socket {})\nnext: slop ctl list", socket.display());
+    }
+    Ok(())
+}
+
+async fn run_op(target: &str, socket: &Path, op: &str, rest: &[String]) -> Result<()> {
     let req = match op {
         "status" | "interrupt" | "clear" | "compact" | "subscribe" => json!({"op": op}),
         "model" => match rest.first() {
             Some(m) => json!({"op": "model", "model": m}),
-            None => bail!("model requires a name"),
+            None => return Err(crate::Usage(format!("model requires a name\n{USAGE}")).into()),
         },
         "inject" => {
             if rest.is_empty() {
-                bail!("inject requires text");
+                return Err(crate::Usage(format!("inject requires text\n{USAGE}")).into());
             }
             let text = if rest == ["-"] {
                 let mut s = String::new();
@@ -303,14 +321,16 @@ async fn run_op(socket: &Path, op: &str, rest: &[String]) -> Result<()> {
         }
         "raw" => match rest.first() {
             Some(j) => {
+                live(target, socket)?;
                 let reply = request(socket, j).await?;
                 println!("{reply}");
                 return Ok(());
             }
-            None => bail!("raw requires json"),
+            None => return Err(crate::Usage(format!("raw requires json\n{USAGE}")).into()),
         },
-        _ => bail!("unknown op: {op}\n{USAGE}"),
+        _ => return Err(crate::Usage(format!("unknown op `{op}`\n{USAGE}")).into()),
     };
+    live(target, socket)?;
     if op == "subscribe" {
         let (mut r, mut w) = connect(socket).await?;
         w.write_all(format!("{req}\n").as_bytes()).await?;
