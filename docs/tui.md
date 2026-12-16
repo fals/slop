@@ -95,7 +95,7 @@ NO_COLOR=1 slop
 ## Status bar
 
 ```text
- ⠙ working, esc to interrupt | opus | 54.2k tok (41.0k cached) | /home/me/proj | 6760a1b2c3d4 | /run/user/1000/slop/6760a1b2c3d4.sock
+ ⠙ working, esc to interrupt | opus | 54.2k tok (41.0k cached) | 6760a1b2c3d4 | /home/me/proj | /run/user/1000/slop/6760a1b2c3d4.sock
 ```
 
 - spinner and `working, esc to interrupt` while a turn runs
@@ -103,7 +103,7 @@ NO_COLOR=1 slop
 - tokens used this session: total (input, cache write, cache read and output)
   and, in brackets, how many of them were cache reads. Shown after the first model
   call.
-- the working directory, the session id and the control socket path
+- the session id, the working directory and the control socket path
 
 Command output in the transcript is shortened to 12 lines (`… N more lines`); the
 model still sees up to `output_limit` characters.

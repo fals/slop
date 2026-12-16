@@ -693,7 +693,8 @@ impl App {
             let u = &self.usage;
             s.push_str(&format!(" | {} tok ({} cached)", human(u.total()), human(u.cache_read)));
         }
-        s.push_str(&format!(" | {} | {}", self.cfg.cwd.display(), self.session_id));
+        // the session id before the directory, so a long path is what a narrow terminal cuts
+        s.push_str(&format!(" | {} | {}", self.session_id, self.cfg.cwd.display()));
         if !self.socket.is_empty() {
             s.push_str(&format!(" | {}", self.socket));
         }
@@ -925,6 +926,14 @@ mod tests {
         let s = draw(&mut app, 80, 12);
         assert!(s.lines().any(|l| l.starts_with('>')), "{s}");
         assert!(s.contains("test-model") && s.contains("sess1"));
+    }
+
+    #[test]
+    fn narrow_status_keeps_the_session_id_with_a_long_cwd() {
+        let (mut app, _rx) =
+            app_in(std::path::Path::new("/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T/.tmpPiKLPu"));
+        let s = draw(&mut app, 60, 12);
+        assert!(s.contains("test-model") && s.contains("sess1"), "{s}");
     }
 
     #[test]

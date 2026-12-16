@@ -835,7 +835,7 @@ data: [DONE]\n\n";
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\necho spawn >> {log}\nn=0\nwhile read -r line; do\n n=$((n+1))\n echo \"$line\" >> {log}\n\
+                "#!/bin/sh\necho spawn >> {log}\nn=0\nwhile read -r line; do\n n=$((n+1))\n printf '%s\\n' \"$line\" >> {log}\n\
 echo '{{\"type\":\"system\"}}'\n\
 echo '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"o\"}}}}}}'\n\
 echo \"{{\\\"type\\\":\\\"stream_event\\\",\\\"event\\\":{{\\\"type\\\":\\\"content_block_delta\\\",\\\"delta\\\":{{\\\"type\\\":\\\"text_delta\\\",\\\"text\\\":\\\"k$n\\\"}}}}}}\"\n\

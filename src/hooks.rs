@@ -385,8 +385,10 @@ mod tests {
         let c = &o.additional_context[0];
         assert!(c.contains(r#""hook_event_name":"UserPromptSubmit""#), "{c}");
         assert!(c.contains(r#""session_id":"sid""#) && c.contains(r#""tool_name":"Bash""#), "{c}");
-        let dir = d.path().to_str().unwrap();
-        assert_eq!(c.lines().filter(|l| *l == dir).count(), 2, "{c}");
+        // pwd prints the physical path: on macOS the temp dir /var/... is /private/var/...
+        let (dir, real) = (d.path().to_str().unwrap(), d.path().canonicalize().unwrap());
+        let real = real.to_str().unwrap();
+        assert_eq!(c.lines().filter(|l| *l == dir || *l == real).count(), 2, "{c}");
     }
 
     #[tokio::test]
