@@ -471,7 +471,7 @@ impl Session {
         if !sock.is_empty() {
             env.push(("SLOP_SOCKET".to_string(), sock));
         }
-        // `slop edit` and `slop -p` must work even when slop is not installed on PATH.
+        // nested `slop -p` must work even when slop is not installed on PATH.
         if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
             let path = std::env::var("PATH").unwrap_or_default();
             env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));

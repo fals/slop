@@ -1,29 +1,33 @@
-# ADR 0008: `slop edit`, a SEARCH/REPLACE edit command
+# ADR 0008: How the agent edits files, and stopping at the first command
 
-Status: under evaluation (prova experiment `harness3`)
+Status: accepted
 
 ## Context
-Benchmarks against Claude Code (bench/, prova experiments `harness`, `harness2`) showed
-slop at equal correctness but ~55% slower with ~70% more output tokens. Transcripts showed
-the cause: the model rewrote whole files with heredocs where Claude Code's Edit tool sends
-only the change. SWE-agent's ACI results also point to the edit interface as a main lever.
+Benchmarks against Claude Code (`bench/`, prova experiments `harness`, `harness2`,
+`harness3`; same model via the same `claude` binary, hidden-check scoring) showed slop at
+equal correctness but 50-55% slower with 50-70% more output tokens.
 
-## Decision
-Keep bash as the only tool, but ship an edit command in the slop binary:
-`slop edit FILE` reads SEARCH/REPLACE blocks (the widely known `<<<<<<< SEARCH` /
-`=======` / `>>>>>>> REPLACE` format) from stdin. Each SEARCH must match exactly once in
-the file as it is when that block applies; otherwise nothing is written and the error
-says why. On success it prints the edited regions with line numbers (no re-read step).
-Commands get slop's own directory prepended to PATH so `slop edit` / `slop -p` work
-without installation. Candidate A's system prompt asks for `slop edit` on existing files.
+## Options measured
+- A: a custom `slop edit FILE` command (SEARCH/REPLACE blocks). Discarded in `harness3`:
+  no speed gain shown (CI -10%..+51%) and lower pass rate. It is also against the
+  bash-only spirit: philschmid.de/code-mode notes models over-explore custom CLIs.
+- B: code mode in bash, standard tools only: one `python3 - <<'EOF'` script per change
+  (exact `str.replace` with a uniqueness assert, then the check), never rewriting
+  existing files, terse replies. Kept.
 
-## Alternative under test: code mode in bash (candidate B)
-Phil Schmid's "Code Mode" post (philschmid.de/code-mode) argues custom CLIs make models
-over-explore (`--help`) and that the win is fewer, larger steps: coordinated multi-file
-changes plus verification in one script. Candidate B keeps only standard tools: the
-prompt asks for one `python3 - <<'EOF'` script per change (exact `str.replace` edits with
-a uniqueness assert, then the check), never rewriting existing files. The binary keeps
-`slop edit` either way; only the prompt differs. The winner decides this ADR.
+## What actually made slop fast (bench/trace.sh)
+Traces showed command time negligible and the loss in the model's action format:
+1. The model often wraps a correct command in Claude-style tool-call XML
+   (`<invoke name="bash"><parameter name="command">`, `<parameter name="bash">`).
+   Rejecting it cost a fully regenerated script. Such commands now run as the same text
+   action; stray closing tags in fenced commands are stripped.
+2. With no tool-call stop, the model keeps generating after its command: it imagines
+   output and issues more calls (27k chars / 117 s in one reply). Generation now stops
+   at the end of the first complete action and the reply is kept up to there (HTTP:
+   drop the stream; claude-cli: stream-json interrupt, process survives).
+Result (5 tasks, sonnet): slop 72-75 s, 100% hidden checks, 18-20 calls, against Claude
+Code 75-84 s, 100%, 22-23 calls.
 
 ## Consequences
-Edits cost output tokens proportional to the change. The loop stays bash-only.
+Cut replies lose the provider's final usage numbers (HTTP) or report partial usage
+(claude-cli), so token counts after this change undercount.
