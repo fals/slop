@@ -1,7 +1,7 @@
 {
   "meta": {
     "name": "slop",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "slop with an API provider (anthropic, openai): read-write project, no credentials or shell history, network through nono's developer allowlist"
   },
   "extends": "default",

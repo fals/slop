@@ -1,7 +1,7 @@
 {
   "meta": {
     "name": "slop-claude",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "slop with the claude-cli provider: nono's Claude Code profile (its login, config and cache) plus a read-write project"
   },
   "extends": ["nolabs-ai/claude"],
