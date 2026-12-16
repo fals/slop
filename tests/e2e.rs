@@ -169,9 +169,11 @@ fn verbose_reports_token_usage() {
     let line = stderr.lines().find(|l| l.starts_with("usage: ")).expect(&stderr);
     let u: serde_json::Value = serde_json::from_str(&line["usage: ".len()..]).unwrap();
     assert_eq!(u["calls"], 2);
-    assert_eq!(u["input"], 120);
-    assert_eq!(u["cache_read"], 80);
-    assert_eq!(u["output"], 20);
+    // the first reply is cut after its command, before the provider's usage
+    // chunk arrives, so only the second call's tokens are known
+    assert_eq!(u["input"], 60);
+    assert_eq!(u["cache_read"], 40);
+    assert_eq!(u["output"], 10);
     assert_eq!(model.requests.lock().unwrap()[0]["stream_options"]["include_usage"], true);
 }
 
@@ -238,4 +240,19 @@ fn bash_tool_call_xml_runs_without_a_format_error() {
     assert!(ok, "{stderr}");
     assert_eq!(stdout.trim(), "ok");
     assert!(model.last_user(1).contains("via-xml"), "{}", model.last_user(1));
+}
+
+#[test]
+fn reply_is_cut_after_the_first_command() {
+    let env = Env::new();
+    let model = FakeModel::start(&[
+        "```bash\necho first\n```\n<returncode>0</returncode> imagined\n```bash\ntouch should-not-run\n```",
+        "done",
+    ]);
+    let (_, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert!(!env.project().join("should-not-run").exists());
+    let r = model.requests.lock().unwrap();
+    let assistant = r[1]["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(assistant["content"], "```bash\necho first\n```\n", "transcript keeps only the reply up to the command");
 }

@@ -50,13 +50,15 @@ impl Model {
         Ok(Self { cfg, http, cli: tokio::sync::Mutex::new(None), last_usage: Default::default() })
     }
 
-    /// Streams text deltas to `on_delta`, returns the full text.
+    /// Streams text deltas to `on_delta`, returns the full text. When
+    /// `on_delta` returns false the reply is cut there: generation stops and
+    /// the text received so far is returned.
     /// Returns Err("interrupted") promptly when `cancel` fires.
     pub async fn complete(
         &self,
         system: &str,
         messages: &[Message],
-        on_delta: &mut (dyn FnMut(&str) + Send),
+        on_delta: &mut (dyn FnMut(&str) -> bool + Send),
         cancel: &CancellationToken,
     ) -> Result<String> {
         *self.last_usage.lock().unwrap() = Usage::default();
@@ -98,7 +100,7 @@ impl Model {
         &self,
         system: &str,
         messages: &[Message],
-        on_delta: &mut (dyn FnMut(&str) + Send),
+        on_delta: &mut (dyn FnMut(&str) -> bool + Send),
         cancel: &CancellationToken,
         usage: &mut Usage,
     ) -> Result<String, Fail> {
@@ -166,7 +168,7 @@ impl Model {
         &self,
         system: &str,
         messages: &[Message],
-        on_delta: &mut (dyn FnMut(&str) + Send),
+        on_delta: &mut (dyn FnMut(&str) -> bool + Send),
         cancel: &CancellationToken,
     ) -> Result<String> {
         let mut slot = self.cli.lock().await;
@@ -264,7 +266,7 @@ impl CliProc {
     }
 
     /// Send one user turn, stream the reply until its `result` event.
-    async fn turn(&mut self, input: &str, on_delta: &mut (dyn FnMut(&str) + Send)) -> Result<String> {
+    async fn turn(&mut self, input: &str, on_delta: &mut (dyn FnMut(&str) -> bool + Send)) -> Result<String> {
         let line = json!({"type": "user", "message": {"role": "user", "content": input}});
         let write = async {
             self.stdin.write_all(format!("{line}\n").as_bytes()).await?;
@@ -274,6 +276,7 @@ impl CliProc {
             bail!("writing to claude: {e} {}", self.stderr());
         }
         let mut text = String::new();
+        let mut stopped = false;
         loop {
             let Some(line) = self.lines.next_line().await.context("reading claude output")? else {
                 let status = self.child.wait().await.ok();
@@ -281,9 +284,22 @@ impl CliProc {
                 bail!("claude exited ({}) before replying: {}", status.map(|s| s.to_string()).unwrap_or_default(), self.stderr());
             };
             match parse_cli_line(&line) {
+                CliEv::Delta(_) if stopped => {}
                 CliEv::Delta(d) => {
-                    on_delta(&d);
                     text.push_str(&d);
+                    if !on_delta(&d) {
+                        // End this turn but keep the process: Claude Code's
+                        // stream-json interrupt; its `result` follows.
+                        stopped = true;
+                        let req = json!({"type": "control_request", "request_id": "slop-stop",
+                                         "request": {"subtype": "interrupt"}});
+                        self.stdin.write_all(format!("{req}\n").as_bytes()).await.context("interrupting claude")?;
+                        self.stdin.flush().await.context("interrupting claude")?;
+                    }
+                }
+                CliEv::Result { usage, .. } if stopped => {
+                    self.usage = Usage { calls: 1, ..usage };
+                    return Ok(text);
                 }
                 CliEv::Result { text: t, is_error: true, .. } => bail!("claude error: {t} {}", self.stderr()),
                 CliEv::Result { text: t, is_error: false, usage } => {
@@ -318,7 +334,7 @@ impl Drop for CliProc {
 async fn read_sse(
     resp: reqwest::Response,
     parse: fn(&str) -> Result<Ev>,
-    on_delta: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(&str) -> bool + Send),
     cancel: &CancellationToken,
     usage: &mut Usage,
 ) -> Result<String, Fail> {
@@ -353,8 +369,10 @@ async fn read_sse(
             let Some(data) = sse_data(line.trim_end_matches(['\n', '\r'])) else { continue };
             match parse(data).map_err(|e| fail(e, &text))? {
                 Ev::Delta(d) => {
-                    on_delta(&d);
                     text.push_str(&d);
+                    if !on_delta(&d) {
+                        return Ok(text); // dropping the response closes the stream
+                    }
                 }
                 Ev::Usage(u) => usage.add(u),
                 Ev::Done => {
@@ -688,7 +706,10 @@ mod tests {
 
     async fn run(m: &Model) -> (Result<String>, Vec<String>) {
         let mut got = Vec::new();
-        let mut f = |s: &str| got.push(s.to_string());
+        let mut f = |s: &str| {
+            got.push(s.to_string());
+            true
+        };
         let r = m.complete("sys", &[Message::user("hi")], &mut f, &CancellationToken::new()).await;
         (r, got)
     }
@@ -734,7 +755,7 @@ data: [DONE]\n\n";
         let m = Model::new(cfg(Provider::OpenAi, "http://127.0.0.1:9".into())).unwrap();
         let c = CancellationToken::new();
         c.cancel();
-        let e = m.complete("s", &[Message::user("x")], &mut |_| {}, &c).await.unwrap_err();
+        let e = m.complete("s", &[Message::user("x")], &mut |_| true, &c).await.unwrap_err();
         assert_eq!(e.to_string(), "interrupted");
     }
 
@@ -769,16 +790,19 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
         let tok = CancellationToken::new();
         let mut got = Vec::new();
         let mut msgs = vec![Message::user("first")];
-        let a = m.complete("sys", &msgs, &mut |d| got.push(d.to_string()), &tok).await.unwrap();
+        let a = m.complete("sys", &msgs, &mut |d| {
+            got.push(d.to_string());
+            true
+        }, &tok).await.unwrap();
         assert_eq!(a, "ok1");
         assert_eq!(got, ["o", "k1"]);
         msgs.push(Message::assistant(a));
         msgs.push(Message::user("second"));
-        let b = m.complete("sys", &msgs, &mut |_| {}, &tok).await.unwrap();
+        let b = m.complete("sys", &msgs, &mut |_| true, &tok).await.unwrap();
         assert_eq!(b, "ok2", "same process answers the second turn");
         // history changed (e.g. after /clear or compaction): restart, seed flattened
         let other = vec![Message::user("summary"), Message::assistant("ack"), Message::user("third")];
-        let c3 = m.complete("sys", &other, &mut |_| {}, &tok).await.unwrap();
+        let c3 = m.complete("sys", &other, &mut |_| true, &tok).await.unwrap();
         assert_eq!(c3, "ok1", "a new process starts counting again");
         let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
         assert_eq!(log.matches("spawn").count(), 2, "{log}");
@@ -803,7 +827,7 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
             t2.cancel();
         });
         let start = std::time::Instant::now();
-        let e = m.complete("s", &[Message::user("x")], &mut |_| {}, &tok).await.unwrap_err();
+        let e = m.complete("s", &[Message::user("x")], &mut |_| true, &tok).await.unwrap_err();
         assert_eq!(e.to_string(), "interrupted");
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(m.cli.lock().await.is_none(), "interrupted process is dropped");

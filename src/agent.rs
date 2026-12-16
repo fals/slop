@@ -333,8 +333,14 @@ impl Session {
                 return String::new();
             };
             let events = self.h.events.clone();
+            // Stop generating once the first complete command is in: only it
+            // runs, and a model without a real tool call keeps going (it
+            // imagines the output and issues more calls).
+            let mut acc = String::new();
             let mut on_delta = move |t: &str| {
                 let _ = events.send(Event::AssistantDelta { text: t.to_string() });
+                acc.push_str(t);
+                !(t.contains(['`', '>']) && first_action_end(&acc).is_some())
             };
             let res = model.complete(&self.system, &self.msgs, &mut on_delta, token).await;
             let last = model.last_usage();
@@ -349,6 +355,10 @@ impl Session {
                     }
                     return String::new();
                 }
+            };
+            let text = match first_action_end(&text) {
+                Some(end) => text[..end].to_string(),
+                None => text,
             };
             self.push(Message::assistant(text.clone()));
             self.emit(Event::AssistantDone { text: text.clone() });
@@ -500,7 +510,7 @@ impl Session {
         let system = "You write precise handoff summaries of coding-agent sessions.";
         let token = self.h.current.lock().unwrap().clone();
         let token = if token.is_cancelled() { CancellationToken::new() } else { token };
-        let mut sink = |_: &str| {};
+        let mut sink = |_: &str| true;
         let res = model.complete(system, &[Message::user(ask)], &mut sink, &token).await;
         let last = model.last_usage();
         self.count_usage(last);
@@ -685,6 +695,36 @@ pub fn parse_bash_blocks(text: &str) -> Vec<String> {
         regex::Regex::new(r#"(?s)<parameter name="(?i:command|bash|shell|cmd|script)">(.*?)</parameter>"#).unwrap()
     });
     PARAM.captures_iter(text).map(|c| c[1].trim_matches('\n').to_string()).collect()
+}
+
+/// Byte offset just past the first complete action: the closing fence of the
+/// first ```bash block, or the `</parameter>` of a command-like tool call.
+pub fn first_action_end(text: &str) -> Option<usize> {
+    let mut fence_end = None;
+    let mut in_bash = false;
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        let complete = line.ends_with('\n');
+        if in_bash {
+            if t == "```" {
+                fence_end = Some(pos + line.len());
+                break;
+            }
+        } else if let Some(lang) = t.strip_prefix("```") {
+            // only a complete opener line counts (`bash` may still be streaming)
+            in_bash = complete && matches!(lang.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "shell");
+        }
+        pos += line.len();
+    }
+    static PARAM_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<parameter name="(?i:command|bash|shell|cmd|script)">.*?</parameter>"#).unwrap()
+    });
+    let xml_end = PARAM_END.find(text).map(|m| m.end());
+    match (fence_end, xml_end) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Drop tool-call closing tags the model leaves inside a fenced command
@@ -896,6 +936,21 @@ mod tests {
         // a fence wins over XML in the same reply
         let t = "<invoke name=\"bash\"><parameter name=\"command\">echo a</parameter></invoke>\n```bash\necho b\n```";
         assert_eq!(parse_bash_blocks(t), vec!["echo b".to_string()]);
+    }
+
+    #[test]
+    fn action_end_stops_after_first_command() {
+        let t = "plan\n```bash\nls\n```\nimagined output\n```bash\nrm -rf x\n```";
+        let end = first_action_end(t).unwrap();
+        assert_eq!(&t[..end], "plan\n```bash\nls\n```\n");
+        assert_eq!(first_action_end("```bash\nls\n"), None, "still streaming");
+        assert_eq!(first_action_end("```bash\nls\n``"), None);
+        assert_eq!(first_action_end("text only"), None);
+        let x = "<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>\n</invoke>\n<invoke name=\"bash\">";
+        assert_eq!(&x[..first_action_end(x).unwrap()], "<invoke name=\"bash\">\n<parameter name=\"command\">ls</parameter>");
+        // a stray bare fence before the real block
+        let s = "```\nnote\n```bash\necho hi\n```\nmore";
+        assert_eq!(&s[..first_action_end(s).unwrap()], "```\nnote\n```bash\necho hi\n```\n");
     }
 
     #[test]
