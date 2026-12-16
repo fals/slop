@@ -198,14 +198,14 @@ fn bare_skips_hooks_skills_and_instructions() {
 fn tool_call_xml_gets_format_feedback_not_a_final_answer() {
     let env = Env::new();
     let model = FakeModel::start(&[
-        "<invoke name=\"bash\"><parameter name=\"command\">ls</parameter></invoke>",
+        "<function_calls><invoke name=\"Read\"><parameter name=\"path\">x</parameter></invoke>",
         "```bash\necho recovered\n```",
         "finished",
     ]);
     let (stdout, stderr, ok) = run(&env, &model, "x");
     assert!(ok, "{stderr}");
     assert_eq!(stdout.trim(), "finished");
-    assert!(model.last_user(1).contains("not supported"), "{}", model.last_user(1));
+    assert!(model.last_user(1).contains("Only bash runs here"), "{}", model.last_user(1));
     assert!(model.last_user(2).contains("recovered"));
 }
 
@@ -225,4 +225,17 @@ fn agent_edits_with_slop_edit_without_slop_on_path() {
     assert!(obs.contains("<returncode>0</returncode>") && obs.contains("    6      return 20"), "{obs}");
     let obs = model.last_user(2);
     assert!(obs.contains("<returncode>1</returncode>") && obs.contains("not found"), "{obs}");
+}
+
+#[test]
+fn bash_tool_call_xml_runs_without_a_format_error() {
+    let env = Env::new();
+    let model = FakeModel::start(&[
+        "<invoke name=\"bash\">\n<parameter name=\"command\">echo via-xml</parameter>\n</invoke>",
+        "ok",
+    ]);
+    let (stdout, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "ok");
+    assert!(model.last_user(1).contains("via-xml"), "{}", model.last_user(1));
 }

@@ -660,9 +660,9 @@ independent subtasks.\n\
 
 /// All complete ```bash / ```sh / ```shell fenced blocks, in order. Blocks in
 /// other languages are skipped; an unterminated fence yields nothing.
-const FORMAT_ERROR: &str = "Your reply contained no runnable command. Tool-call XML (<invoke>, \
-<function_calls>) is not supported here. To run a command, reply with exactly one fenced ```bash block. \
-If you are finished, reply with your final answer and no code fence.";
+const FORMAT_ERROR: &str = "Your reply contained no runnable command. Only bash runs here: there are no \
+Read/Edit/other tools. Reply with exactly one fenced ```bash block, or, if you are finished, with your final \
+answer and no code fence.";
 
 /// Tool-call syntax from other harnesses, or a fence that never closed.
 fn looks_like_tool_call(text: &str) -> bool {
@@ -670,7 +670,46 @@ fn looks_like_tool_call(text: &str) -> bool {
         || text.lines().any(|l| matches!(l.trim(), "```bash" | "```sh" | "```shell"))
 }
 
+/// Commands in a reply: ```bash fences; if there are none, Claude-style
+/// `<invoke name="bash"><parameter name="command">` calls, which models
+/// trained on tool use write out of habit. Rejecting them costs a whole
+/// regenerated turn, so they are accepted as the same text action.
 pub fn parse_bash_blocks(text: &str) -> Vec<String> {
+    let fenced: Vec<String> = parse_fences(text).iter().map(|c| strip_xml_tail(c)).collect();
+    if !fenced.is_empty() {
+        return fenced;
+    }
+    // Seen in practice: `<invoke name="bash"><parameter name="command">`,
+    // `<invoke><parameter name="bash">`, ... — any command-like parameter.
+    static PARAM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<parameter name="(?i:command|bash|shell|cmd|script)">(.*?)</parameter>"#).unwrap()
+    });
+    PARAM.captures_iter(text).map(|c| c[1].trim_matches('\n').to_string()).collect()
+}
+
+/// Drop tool-call closing tags the model leaves inside a fenced command
+/// (`...</parameter>` on the last line, `</invoke>` lines): bash would fail on them.
+fn strip_xml_tail(cmd: &str) -> String {
+    let mut lines: Vec<&str> = cmd.lines().collect();
+    while let Some(last) = lines.last() {
+        let t = last.trim();
+        if t.is_empty() || matches!(t, "</parameter>" | "</invoke>" | "</function_calls>") {
+            lines.pop();
+            continue;
+        }
+        break;
+    }
+    if let Some(last) = lines.last_mut() {
+        let mut t = *last;
+        for tag in ["</function_calls>", "</invoke>", "</parameter>"] {
+            t = t.trim_end().strip_suffix(tag).unwrap_or(t);
+        }
+        *last = t;
+    }
+    lines.join("\n")
+}
+
+fn parse_fences(text: &str) -> Vec<String> {
     let opener = |t: &str| {
         t.strip_prefix("```").map(|lang| matches!(lang.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "shell"))
     };
@@ -845,6 +884,19 @@ pub async fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_call_xml_is_accepted_as_a_command() {
+        let t = "<invoke name=\"bash\">\n<parameter name=\"command\">python3 - <<'EOF'\nprint(1)\nEOF\npytest -q</parameter>\n</invoke>";
+        assert_eq!(parse_bash_blocks(t), vec!["python3 - <<'EOF'\nprint(1)\nEOF\npytest -q".to_string()]);
+        let t = "<invoke>\n<parameter name=\"bash\">ls -la</parameter>\n</invoke>";
+        assert_eq!(parse_bash_blocks(t), vec!["ls -la".to_string()]);
+        let t = "```bash\ncat x\npython3 -m unittest -q 2>&1 | tail -15</parameter>\n</invoke>\n```";
+        assert_eq!(parse_bash_blocks(t), vec!["cat x\npython3 -m unittest -q 2>&1 | tail -15".to_string()]);
+        // a fence wins over XML in the same reply
+        let t = "<invoke name=\"bash\"><parameter name=\"command\">echo a</parameter></invoke>\n```bash\necho b\n```";
+        assert_eq!(parse_bash_blocks(t), vec!["echo b".to_string()]);
+    }
 
     #[test]
     fn stray_fence_does_not_swallow_bash_block() {
