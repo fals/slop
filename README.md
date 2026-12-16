@@ -45,13 +45,38 @@ the control socket is the integration API. There is no plugin system and no MCP
 client in the core. An editor, chat bot or CI job is a separate program that talks to
 a session over its socket. [Philosophy](docs/philosophy.md) explains why.
 
+## Install
+
+Linux (x86_64, aarch64) and macOS (Apple silicon, Intel):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fals/slop/main/install.sh | sh
+```
+
+The script checks the release checksum and installs `slop` and `slop-nono` (the
+[sandboxed](docs/sandbox.md) launcher) into `~/.local/bin`. `SLOP_VERSION=v0.1.0`
+pins a version and `SLOP_INSTALL_DIR` picks another directory.
+
+With Docker: the image `ghcr.io/fals/slop` holds only the static binary (amd64 and
+arm64). Copy it into an image that has `bash`:
+
+```dockerfile
+COPY --from=ghcr.io/fals/slop:v0.1.0 /slop /usr/local/bin/slop
+```
+
+Release tarballs with checksums are on the
+[releases page](https://github.com/fals/slop/releases). From source:
+`cargo install --git https://github.com/fals/slop`. All options are in
+[Getting started](docs/getting-started.md#install).
+
 ## Quick start
 
 ```sh
-cargo install --path .           # or: cargo build --release  -> target/release/slop
 claude auth login                # once: the default claude-cli provider uses your Claude plan
-slop                             # TUI (/help, @path tags, Tab completes)
+cd your-project
+slop                             # TUI: /help for keys, @path attaches a file, Tab completes
 slop -p "fix the failing test"   # headless: final answer on stdout, -v for progress on stderr
+slop-nono                        # the same TUI inside a nono sandbox: writes stay in the project
 ```
 
 Other providers:
