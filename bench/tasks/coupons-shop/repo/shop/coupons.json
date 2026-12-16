@@ -1,0 +1,5 @@
+{
+  "SAVE10": {"type": "percent", "value": 10},
+  "FIVEOFF": {"type": "fixed", "value": 500},
+  "BOGO-APPLE": {"type": "bxgy", "sku": "apple", "buy": 1, "get": 1}
+}
