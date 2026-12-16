@@ -19,12 +19,18 @@ one-line status bar and the input box.
 | Up / Down | Input history (single-line input); move in the completion popup |
 | PgUp / PgDn | Scroll the transcript a page |
 | Shift+Up / Shift+Down, mouse wheel | Scroll the transcript |
+| Mouse drag | Select transcript text; releasing the button copies it |
 | Left / Right, Home / End, Ctrl+A / Ctrl+E | Move the cursor (Home/End and Ctrl+A/E: line start/end) |
 | Backspace / Delete | Delete a character |
 | Ctrl+W | Delete the word before the cursor |
 | Ctrl+U | Delete to the start of the line |
 
 Bracketed paste is supported, so pasting multi-line text does not send it.
+
+Copying uses the terminal's clipboard sequence (OSC 52), so it also works over ssh. Lines
+that slop wrapped are copied as one line. The terminal must allow it; in tmux, set
+`set -s set-clipboard on`. To select anything else on screen, such as the input box,
+hold Shift while dragging: most terminals then use their own selection.
 
 Messages sent while the agent is busy are shown as `(queued)` and run when the
 current turn ends.

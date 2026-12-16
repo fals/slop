@@ -4,6 +4,7 @@ Notable changes to slop, newest release first.
 
 ## Unreleased
 
+- TUI: drag with the mouse to select transcript text; releasing copies it.
 - The system prompt states the command timeout and the output limit, and project
   instructions or a skill can ask for a tool's output to be read whole.
 - Interactive sessions are told to run longer sub-agents in the background. The

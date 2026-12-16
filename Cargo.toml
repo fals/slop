@@ -7,6 +7,7 @@ description = "Minimal bash-only coding agent harness"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 crossterm = { version = "0.28", features = ["event-stream"] }
 futures-util = "0.3"
 libc = "0.2"

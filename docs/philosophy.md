@@ -18,6 +18,15 @@ choose wrong. slop's token results ([benchmarks](benchmarks.md)) come from leavi
 them out. The design record is
 [ADR 0009](adr/0009-integrations-through-the-socket.md).
 
+## Built with slop
+
+The first release was bootstrapped with Claude Code. Since then, slop is developed in
+slop, and using it daily decides what gets fixed. The first two changes made this way:
+
+- Waiting for a sub-agent blocked the conversation. Sub-agents now run in the
+  background and report back over the [control socket](control-socket.md#nested-agents).
+- Text in the TUI could not be selected. Dragging now [copies it](tui.md#keys).
+
 ## Building an integration
 
 An integration is a separate program, in any language, that talks to a session over

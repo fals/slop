@@ -11,6 +11,7 @@ const COLS: u16 = 120;
 
 struct Tui {
     parser: Arc<Mutex<vt100::Parser>>,
+    raw: Arc<Mutex<Vec<u8>>>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
 }
@@ -40,6 +41,8 @@ impl Tui {
         let writer = pty.master.take_writer().unwrap();
         let parser = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
         let p = parser.clone();
+        let raw = Arc::new(Mutex::new(Vec::new()));
+        let r = raw.clone();
         std::thread::spawn(move || {
             let _master = pty.master; // keep the pty open while reading
             let mut buf = [0u8; 8192];
@@ -47,10 +50,11 @@ impl Tui {
                 if n == 0 {
                     break;
                 }
+                r.lock().unwrap().extend_from_slice(&buf[..n]);
                 p.lock().unwrap().process(&buf[..n]);
             }
         });
-        Tui { parser, writer, child }
+        Tui { parser, raw, writer, child }
     }
 
     fn screen(&self) -> String {
@@ -246,6 +250,26 @@ fn background_sub_agent_reports_back_after_the_turn_ends() {
     assert!(result.contains("[sub-agent result: count]\nCHILD-ANSWER-42"), "{result}");
     assert!(model.system(0).contains("[sub-agent result"));
     assert!(!model.system(2).contains("[sub-agent result"), "a headless child must not be offered it");
+    t.quit();
+}
+
+#[test]
+fn dragging_the_mouse_copies_to_the_clipboard() {
+    let env = Env::new();
+    let model = FakeModel::start(&["Finished the job."]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for_prompt();
+    t.type_str("go");
+    t.key(b"\r");
+    let s = t.wait_for("Finished the job.");
+    let row = s.lines().position(|l| l.starts_with("Finished the job.")).unwrap() + 1;
+    // SGR mouse reports (1-based): press on "the", drag to the final ".", release
+    t.key(format!("\x1b[<0;10;{row}M").as_bytes());
+    t.key(format!("\x1b[<32;17;{row}M").as_bytes());
+    t.key(format!("\x1b[<0;17;{row}m").as_bytes());
+    t.wait_for("copied 8 characters");
+    let raw = String::from_utf8_lossy(&t.raw.lock().unwrap()).into_owned();
+    assert!(raw.contains("\x1b]52;c;dGhlIGpvYi4=\x07"), "no OSC 52 with \"the job.\"");
     t.quit();
 }
 
