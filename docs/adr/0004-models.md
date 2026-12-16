@@ -9,10 +9,16 @@ Three backends behind one `complete(system, messages) -> stream of text` functio
    or `ANTHROPIC_AUTH_TOKEN` (bearer). Works with any Anthropic-compatible proxy.
 2. `openai`: OpenAI-compatible `/v1/chat/completions` streaming. `base_url` + key env
    configurable. Covers local proxies, OpenRouter, vLLM, Ollama, LiteLLM.
-3. `claude-cli`: runs the official `claude` binary in print mode
-   (`claude -p --output-format stream-json --tools "" --system-prompt ... --no-session-persistence`)
-   with the transcript on stdin. This uses the user's own Claude login and plan
-   through Anthropic's own client.
+3. `claude-cli`: the official `claude` binary, one long-lived process per slop session
+   (`claude -p --input-format stream-json --output-format stream-json --tools ""
+   --system-prompt ... --no-session-persistence --setting-sources ""`), so one Claude
+   Code session per slop session with real multi-turn messages. Each step sends one
+   stream-json user line and reads until its `result` event. The process is reused
+   while slop's transcript equals what it has seen plus one new user turn; on clear,
+   compaction, resume, interrupt or error it is killed and restarted, and the earlier
+   history goes in flattened as the first message. This uses the user's own Claude
+   login and plan through Anthropic's own client. Measured cost: ~550 extra input
+   tokens per session (Claude Code's own preamble, cached) and ~0.8 s startup once.
 
 Slop never reads, copies or replays Claude Code's stored OAuth credentials. Using a
 subscription is done only through Anthropic's own client (option 3) or a proxy the

@@ -322,11 +322,11 @@ mod tests {
         let bad = w("b.json", "{nope");
         let c = w("c.json", r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"c\"}'"},{"type":"prompt","command":"x"}]}]}}"#);
         let h = Hooks::load_from(&[a, bad, d.path().join("missing.json"), c]);
-        assert!(!h.is_empty());
+        assert!(!h.by_event.is_empty());
         let mut m = run(&h, HookEvent::Stop, None, &d).await.user_messages;
         m.sort();
         assert_eq!(m, vec!["a", "c"]);
-        assert!(Hooks::load_from(&[]).is_empty());
+        assert!(Hooks::load_from(&[]).by_event.is_empty());
     }
 
     #[test]

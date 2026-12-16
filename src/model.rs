@@ -16,6 +16,8 @@ const ERR_BODY_MAX: usize = 2048;
 pub struct Model {
     pub cfg: ModelConfig,
     http: reqwest::Client,
+    /// claude-cli only: the session's long-lived Claude Code process.
+    cli: tokio::sync::Mutex<Option<CliProc>>,
 }
 
 /// One parsed streaming event.
@@ -42,7 +44,7 @@ impl Model {
             .connect_timeout(Duration::from_secs(30))
             .build()
             .context("building http client")?;
-        Ok(Self { cfg, http })
+        Ok(Self { cfg, http, cli: tokio::sync::Mutex::new(None) })
     }
 
     /// Streams text deltas to `on_delta`, returns the full text.
@@ -140,6 +142,11 @@ impl Model {
         read_sse(resp, parse, on_delta, cancel).await
     }
 
+    /// claude-cli: one long-lived `claude -p --input-format stream-json`
+    /// process (one Claude Code session) per slop session. Reused while the
+    /// transcript is what the process already saw plus one new user turn;
+    /// otherwise (clear, compaction, resume, interrupt, error) it is restarted
+    /// and the earlier history is sent flattened as its first message.
     async fn complete_cli(
         &self,
         system: &str,
@@ -147,78 +154,141 @@ impl Model {
         on_delta: &mut (dyn FnMut(&str) + Send),
         cancel: &CancellationToken,
     ) -> Result<String> {
-        let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
-        cmd.args(cli_args(system, &self.cfg.model))
+        let mut slot = self.cli.lock().await;
+        let reuse = slot.as_ref().is_some_and(|p| p.continues(system, messages));
+        let input = if reuse {
+            messages.last().map(|m| m.content.clone()).unwrap_or_default()
+        } else {
+            *slot = None; // Drop kills the old process group
+            *slot = Some(CliProc::spawn(&self.cfg, system)?);
+            match messages {
+                [only] => only.content.clone(),
+                _ => cli_transcript(messages),
+            }
+        };
+        let proc = slot.as_mut().expect("process just ensured");
+        let res = tokio::select! {
+            _ = cancel.cancelled() => Err(anyhow!("interrupted")),
+            r = proc.turn(&input, on_delta) => r,
+        };
+        match res {
+            Ok(text) => {
+                proc.known = messages.to_vec();
+                proc.known.push(Message::assistant(text.clone()));
+                Ok(text)
+            }
+            Err(e) => {
+                *slot = None;
+                Err(e)
+            }
+        }
+    }
+}
+
+struct CliProc {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+    system: String,
+    /// Transcript this process has seen, including its own replies.
+    known: Vec<Message>,
+}
+
+impl CliProc {
+    fn spawn(cfg: &ModelConfig, system: &str) -> Result<CliProc> {
+        let mut child = tokio::process::Command::new(&cfg.claude_bin)
+            .args(cli_args(system, &cfg.model))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .process_group(0);
-        let mut child = cmd
+            .process_group(0)
             .spawn()
-            .with_context(|| format!("spawning `{}`", self.cfg.claude_bin))?;
-        let pid = child.id();
-        let kill_group = || {
-            if let Some(pid) = pid {
-                // SAFETY: plain syscall on the process group we created with
-                // process_group(0); pid is our child's, no memory is touched.
-                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
-            }
-        };
-
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        let input = cli_transcript(messages);
+            .with_context(|| format!("spawning `{}`", cfg.claude_bin))?;
+        let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let mut err = child.stderr.take().expect("piped stderr");
+        let buf = stderr.clone();
         tokio::spawn(async move {
-            let _ = stdin.write_all(input.as_bytes()).await;
-        });
-        let mut stderr = child.stderr.take().expect("piped stderr");
-        let err_task = tokio::spawn(async move {
-            let mut s = String::new();
-            let _ = stderr.read_to_string(&mut s).await;
-            s
-        });
-        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-
-        let mut text = String::new();
-        let mut result: Option<(String, bool)> = None;
-        loop {
-            let line = tokio::select! {
-                _ = cancel.cancelled() => {
-                    kill_group();
-                    let _ = child.wait().await;
-                    bail!("interrupted");
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = err.read(&mut chunk).await {
+                if n == 0 {
+                    break;
                 }
-                l = lines.next_line() => l.context("reading claude output")?,
+                let mut b = buf.lock().unwrap();
+                if b.len() < 64 * 1024 {
+                    b.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                }
+            }
+        });
+        Ok(CliProc {
+            stdin: child.stdin.take().expect("piped stdin"),
+            lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
+            child,
+            stderr,
+            system: system.to_string(),
+            known: Vec::new(),
+        })
+    }
+
+    fn continues(&self, system: &str, messages: &[Message]) -> bool {
+        let n = self.known.len();
+        !self.known.is_empty()
+            && self.system == system
+            && messages.len() == n + 1
+            && messages[..n] == self.known[..]
+            && messages[n].role == Role::User
+    }
+
+    fn stderr(&self) -> String {
+        truncate(self.stderr.lock().unwrap().trim(), ERR_BODY_MAX)
+    }
+
+    /// Send one user turn, stream the reply until its `result` event.
+    async fn turn(&mut self, input: &str, on_delta: &mut (dyn FnMut(&str) + Send)) -> Result<String> {
+        let line = json!({"type": "user", "message": {"role": "user", "content": input}});
+        let write = async {
+            self.stdin.write_all(format!("{line}\n").as_bytes()).await?;
+            self.stdin.flush().await
+        };
+        if let Err(e) = write.await {
+            bail!("writing to claude: {e} {}", self.stderr());
+        }
+        let mut text = String::new();
+        loop {
+            let Some(line) = self.lines.next_line().await.context("reading claude output")? else {
+                let status = self.child.wait().await.ok();
+                tokio::time::sleep(Duration::from_millis(50)).await; // let stderr drain
+                bail!("claude exited ({}) before replying: {}", status.map(|s| s.to_string()).unwrap_or_default(), self.stderr());
             };
-            let Some(line) = line else { break };
             match parse_cli_line(&line) {
                 CliEv::Delta(d) => {
                     on_delta(&d);
                     text.push_str(&d);
                 }
-                CliEv::Result { text: t, is_error } => result = Some((t, is_error)),
+                CliEv::Result { text: t, is_error: true } => bail!("claude error: {t} {}", self.stderr()),
+                CliEv::Result { text: t, is_error: false } => {
+                    if text.is_empty() {
+                        on_delta(&t);
+                        text = t;
+                    }
+                    if text.is_empty() {
+                        bail!("claude produced no output");
+                    }
+                    return Ok(text);
+                }
                 CliEv::Skip => {}
             }
         }
-        let status = tokio::select! {
-            _ = cancel.cancelled() => {
-                kill_group();
-                let _ = child.wait().await;
-                bail!("interrupted");
-            }
-            s = child.wait() => s.context("waiting for claude")?,
-        };
-        let stderr = err_task.await.unwrap_or_default();
-        let stderr = truncate(stderr.trim(), ERR_BODY_MAX);
-        match result {
-            Some((t, true)) => bail!("claude error: {}{}", t, if stderr.is_empty() { String::new() } else { format!(" ({stderr})") }),
-            _ if !status.success() => bail!("claude exited with {status}: {stderr}"),
-            Some((t, false)) if text.is_empty() => {
-                on_delta(&t);
-                Ok(t)
-            }
-            _ if text.is_empty() => bail!("claude produced no output: {stderr}"),
-            _ => Ok(text),
+    }
+}
+
+impl Drop for CliProc {
+    fn drop(&mut self) {
+        if let Some(pid) = self.child.id() {
+            // SAFETY: plain syscall on the process group we created with
+            // process_group(0); no memory is touched.
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
         }
     }
 }
@@ -406,7 +476,7 @@ fn parse_cli_line(line: &str) -> CliEv {
 fn cli_args(system: &str, model: &str) -> Vec<String> {
     [
         "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        "--input-format", "text", "--tools", "", "--system-prompt", system, "--model", model,
+        "--input-format", "stream-json", "--tools", "", "--system-prompt", system, "--model", model,
         "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
         "--setting-sources", "",
     ]
@@ -616,26 +686,74 @@ data: [DONE]\n\n";
         assert_eq!(e.to_string(), "interrupted");
     }
 
-    #[tokio::test]
-    async fn claude_cli_fake_binary() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("fake-claude");
+    /// Fake `claude`: logs each spawn and each input line, answers every
+    /// stream-json user line with deltas and a result.
+    fn fake_claude(dir: &std::path::Path) -> String {
+        let bin = dir.join("fake-claude");
+        let log = dir.join("log");
         std::fs::write(
             &bin,
-            "#!/bin/sh\ncat >/dev/null\n\
-echo '{\"type\":\"system\"}'\n\
-echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"o\"}}}'\n\
-echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"k\"}}}'\n\
-echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'\n",
+            format!(
+                "#!/bin/sh\necho spawn >> {log}\nn=0\nwhile read -r line; do\n n=$((n+1))\n echo \"$line\" >> {log}\n\
+echo '{{\"type\":\"system\"}}'\n\
+echo '{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"o\"}}}}}}'\n\
+echo \"{{\\\"type\\\":\\\"stream_event\\\",\\\"event\\\":{{\\\"type\\\":\\\"content_block_delta\\\",\\\"delta\\\":{{\\\"type\\\":\\\"text_delta\\\",\\\"text\\\":\\\"k$n\\\"}}}}}}\"\n\
+echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n",
+                log = log.display()
+            ),
         )
         .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin.to_string_lossy().into()
+    }
+
+    #[tokio::test]
+    async fn claude_cli_reuses_one_process_per_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = cfg(Provider::ClaudeCli, String::new());
+        c.claude_bin = fake_claude(dir.path());
+        let m = Model::new(c).unwrap();
+        let tok = CancellationToken::new();
+        let mut got = Vec::new();
+        let mut msgs = vec![Message::user("first")];
+        let a = m.complete("sys", &msgs, &mut |d| got.push(d.to_string()), &tok).await.unwrap();
+        assert_eq!(a, "ok1");
+        assert_eq!(got, ["o", "k1"]);
+        msgs.push(Message::assistant(a));
+        msgs.push(Message::user("second"));
+        let b = m.complete("sys", &msgs, &mut |_| {}, &tok).await.unwrap();
+        assert_eq!(b, "ok2", "same process answers the second turn");
+        // history changed (e.g. after /clear or compaction): restart, seed flattened
+        let other = vec![Message::user("summary"), Message::assistant("ack"), Message::user("third")];
+        let c3 = m.complete("sys", &other, &mut |_| {}, &tok).await.unwrap();
+        assert_eq!(c3, "ok1", "a new process starts counting again");
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.matches("spawn").count(), 2, "{log}");
+        assert!(log.contains("\"content\":\"second\""), "{log}");
+        assert!(log.contains("<assistant>\\nack\\n</assistant>"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn claude_cli_interrupt_kills_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("slow-claude");
+        std::fs::write(&bin, format!("#!/bin/sh\necho spawn >> {}\nsleep 30\n", dir.path().join("log").display())).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut c = cfg(Provider::ClaudeCli, String::new());
         c.claude_bin = bin.to_string_lossy().into();
         let m = Model::new(c).unwrap();
-        let (r, got) = run(&m).await;
-        assert_eq!(r.unwrap(), "ok");
-        assert_eq!(got, ["o", "k"]);
+        let tok = CancellationToken::new();
+        let t2 = tok.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            t2.cancel();
+        });
+        let start = std::time::Instant::now();
+        let e = m.complete("s", &[Message::user("x")], &mut |_| {}, &tok).await.unwrap_err();
+        assert_eq!(e.to_string(), "interrupted");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(m.cli.lock().await.is_none(), "interrupted process is dropped");
     }
 }
