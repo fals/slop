@@ -46,7 +46,10 @@ The target is a session id (looked up in the socket directory) or, if it contain
 | `subscribe` | Stream every event as JSON lines until the session ends or you press Ctrl+C | `{"ok":true}`, then events |
 | `raw '<json>'` | Send one raw request line, print the reply | the reply |
 
-`slop ctl` exits 1 when the session replies with `"ok": false`.
+`slop ctl` exits 1 when the session replies with `"ok": false` or has no socket
+(the error then ends with `next: slop ctl list`), and 2 for a usage error, such as an
+unknown op. `list` with no live session prints nothing on stdout and
+`no live sessions` on stderr, so a script reading ids from stdout sees none.
 
 ## Examples
 

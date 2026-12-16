@@ -32,7 +32,51 @@ options:
   --bare                      no hooks, skills or AGENTS.md/CLAUDE.md
   -v, --verbose               headless: commands, output and token usage on stderr
   -h, --help | -V, --version
+
+examples:
+  slop -p \"fix the failing test\"
+  slop -p \"review this diff: $(git diff)\"   # with -p, stdin is not read
+  echo \"summarise src/\" | slop            # without -p, stdin is the task
+  slop --continue -p \"now add a test\"
+  slop ctl list
+
+environment:
+  ANTHROPIC_API_KEY, OPENAI_API_KEY   pick the provider when --provider is not given
+  SLOP_PROVIDER, SLOP_MODEL, SLOP_BASE_URL
+  NO_COLOR                            no colors in the TUI
+
+exit codes:
+  0  done (headless: the final answer is on stdout)
+  1  the task or the request failed (model error, step limit, no such session)
+  2  usage: unknown or missing arguments
 ";
+
+/// Wrong or missing arguments. `main` exits 2 for it, so a caller can tell a usage
+/// mistake from a task that failed (1).
+#[derive(Debug)]
+pub struct Usage(pub String);
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Usage {}
+
+/// The error for an argument slop does not take, naming the slop way to do what a
+/// guessed command (from other tools) asks for.
+fn unknown_argument(a: &str) -> Usage {
+    let hint = match a {
+        "list" | "ls" | "ps" | "sessions" => "live sessions are listed by `slop ctl list`",
+        "resume" | "continue" => "resume with `slop --continue` (latest session) or `slop --resume <id>`",
+        "help" => "help is `slop --help`",
+        "version" => "the version is `slop --version`",
+        s if s.starts_with('-') => "see `slop --help`",
+        _ => "a task is given with -p: `slop -p \"<task>\"`, or on stdin",
+    };
+    Usage(format!("unknown argument `{a}`: {hint}"))
+}
 
 #[derive(Default)]
 struct Args {
@@ -50,7 +94,7 @@ fn parse(argv: &[String]) -> Result<Args> {
     let mut a = Args::default();
     let mut it = argv.iter();
     while let Some(x) = it.next() {
-        let mut val = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
+        let mut val = |name: &str| it.next().cloned().ok_or_else(|| Usage(format!("{name} needs a value")));
         match x.as_str() {
             "-p" | "--print" => a.prompt = Some(val(x)?),
             "--provider" => a.provider = Some(val(x)?),
@@ -68,7 +112,7 @@ fn parse(argv: &[String]) -> Result<Args> {
                 println!("slop {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0)
             }
-            other => bail!("unknown argument `{other}` (see --help)"),
+            other => return Err(unknown_argument(other).into()),
         }
     }
     Ok(a)
@@ -80,9 +124,13 @@ fn sessions_dir() -> PathBuf {
 
 fn resume_path(a: &Args) -> Result<Option<PathBuf>> {
     if let Some(id) = &a.resume {
+        // an id, not a path: `--resume ../x` must not reach outside the sessions dir
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(Usage(format!("`{id}` is not a session id")).into());
+        }
         let p = sessions_dir().join(format!("{id}.jsonl"));
         if !p.exists() {
-            bail!("no session {id}");
+            bail!("no session {id} in {}", sessions_dir().display());
         }
         return Ok(Some(p));
     }
@@ -101,21 +149,26 @@ fn resume_path(a: &Args) -> Result<Option<PathBuf>> {
 
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run().await {
-        eprintln!("slop: {e:#}");
-        std::process::exit(1);
+    match run().await {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            eprintln!("slop: {e:#}");
+            std::process::exit(if e.downcast_ref::<Usage>().is_some() { 2 } else { 1 });
+        }
     }
 }
 
-async fn run() -> Result<()> {
+/// Ok(false): the headless task failed and said so on stderr.
+async fn run() -> Result<bool> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "ctl") {
-        return socket::ctl(&argv[1..]).await;
+        return socket::ctl(&argv[1..]).await.map(|()| true);
     }
     let mut a = parse(&argv)?;
     let mut cfg = config::Config::load(std::env::current_dir()?)?;
     if let Some(p) = &a.provider {
-        cfg.set_provider(p.parse()?);
+        cfg.set_provider(p.parse().map_err(|e: anyhow::Error| Usage(e.to_string()))?);
     }
     cfg.bare = a.bare;
     if let Some(m) = &a.model {
@@ -141,7 +194,7 @@ async fn run() -> Result<()> {
 
     let result = match a.prompt {
         Some(p) => headless(handle, p, a.verbose).await,
-        None => tui::run(handle, cfg).await,
+        None => tui::run(handle, cfg).await.map(|()| true),
     };
     // The socket task may not get to run its cleanup before the process exits.
     let _ = std::fs::remove_file(&sock);
@@ -149,12 +202,13 @@ async fn run() -> Result<()> {
 }
 
 /// Run one task. Final answer on stdout; progress on stderr with -v.
-/// Exit code 1 if the turn ended in an error.
-async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -> Result<()> {
+/// Ok(false) if the turn ended in an error: the error is on stderr, and last the
+/// `next:` command that resumes the kept transcript.
+async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -> Result<bool> {
     let mut rx = handle.subscribe();
     handle.send(Command::User(prompt));
     let mut err = std::io::stderr();
-    let mut failed = None;
+    let mut failed = false;
     let mut usage = types::Usage::default();
     loop {
         let ev = match rx.recv().await {
@@ -169,11 +223,14 @@ async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -
             Event::Info { text } if verbose => writeln!(err, "{text}")?,
             Event::Error { text } => {
                 writeln!(err, "error: {text}")?;
-                failed = Some(text);
+                failed = true;
             }
             Event::Usage { total, .. } => usage = total,
             Event::TurnDone { final_text } => {
-                println!("{final_text}");
+                // a failed turn has no answer: stdout stays empty
+                if !failed {
+                    println!("{final_text}");
+                }
                 break;
             }
             _ => {}
@@ -193,8 +250,8 @@ async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -
         }
     })
     .await;
-    if let Some(e) = failed {
-        bail!("{e}");
+    if failed {
+        writeln!(err, "next: slop --resume {} -p \"<what to do now>\"", handle.id)?;
     }
-    Ok(())
+    Ok(!failed)
 }

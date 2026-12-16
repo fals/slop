@@ -66,10 +66,16 @@ echo "summarise what src/ does" | slop           # prompt from stdin
 
 In headless mode:
 
-- slop runs one turn and exits. The exit code is 0 on success and 1 if the turn
-  ended in an error, such as a model error or the step limit.
+- slop runs one turn and exits. The final answer is all of stdout.
+- The exit code is 0 on success, 1 if the turn ended in an error (a model error or
+  the step limit), and 2 for a usage error (an unknown or missing argument). The
+  usage error names the slop command for what was asked: `slop list` points to
+  `slop ctl list`, `slop fix the tests` to `slop -p "<task>"`.
+- When the turn fails, stdout is empty, the error is on stderr, and the last stderr
+  line is the command that resumes the kept transcript:
+  `next: slop --resume <id> -p "<what to do now>"`.
 - `-v` (`--verbose`) prints commands, their output, hook messages and token usage
-  on stderr. The last stderr line is
+  on stderr. On success the last stderr line is
   `usage: {"input":..,"cache_write":..,"cache_read":..,"output":..,"calls":..}`.
 - `-p` is also `--print`. When `-p` is not given and stdin is not a terminal, all of
   stdin is the prompt. With `-p`, stdin is ignored, so put data and the instruction
