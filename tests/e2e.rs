@@ -133,6 +133,18 @@ fn socket_is_created_and_removed() {
 }
 
 #[test]
+fn sh_block_is_an_example_for_the_user_and_is_not_run() {
+    let env = Env::new();
+    let reply = "Run it yourself:\n```sh\ntouch ran-by-slop\n```\nThen tell me.";
+    let model = FakeModel::start(&[reply]);
+    let (stdout, stderr, ok) = run(&env, &model, "how do I run it?");
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), reply);
+    assert_eq!(model.count(), 1, "the turn ends with the answer");
+    assert!(!env.project().join("ran-by-slop").exists());
+}
+
+#[test]
 fn nested_agent_answers_through_bash() {
     let env = Env::new();
     let bin = env!("CARGO_BIN_EXE_slop");

@@ -97,6 +97,7 @@ faster and lowered the pass rate ([ADR 0008](adr/0008-edit-command.md)).
   run like a bash block. Models trained on tool use write it out of habit, and
   rejecting it would cost another model call. Stray closing tags (`</parameter>`,
   `</invoke>`) at the end of a fenced command are stripped.
+- Only `bash` blocks run. A block marked `sh` or `shell` is an example for you.
 - A reply that looks like an attempted action but has nothing runnable (other
   tool-call syntax, a bash fence that never closes) gets one correction message:
   "Your reply contained no runnable command. Only bash runs here ...". If the next
