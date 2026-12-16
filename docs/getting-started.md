@@ -46,7 +46,7 @@ The image `ghcr.io/fals/slop` (amd64 and arm64) holds only the static binary. sl
 runs `bash`, so copy it into an image that has it:
 
 ```dockerfile
-COPY --from=ghcr.io/fals/slop:v0.2.0 /slop /usr/local/bin/slop
+COPY --from=ghcr.io/fals/slop:v0.3.0 /slop /usr/local/bin/slop
 ```
 
 ### From source

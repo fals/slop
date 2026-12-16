@@ -192,12 +192,16 @@ async fn run() -> Result<bool> {
     let handle = agent::spawn(cfg.clone(), agent::SessionOpts { id: id.clone(), resume });
     let sock = socket::serve(handle.clone()).await?;
     handle.state.lock().unwrap().socket = sock.display().to_string();
-    socket::register_with_parent(&id, &sock.display().to_string()).await;
+    let task = a.prompt.as_deref().unwrap_or_default();
+    let parent = socket::register_with_parent(&id, &sock.display().to_string(), task).await;
 
     let result = match a.prompt {
         Some(p) => headless(handle, p, a.verbose).await,
         None => tui::run(handle, cfg).await.map(|()| true),
     };
+    if let Some(p) = parent {
+        p.done(matches!(result, Ok(true))).await;
+    }
     // The socket task may not get to run its cleanup before the process exits.
     let _ = std::fs::remove_file(&sock);
     result

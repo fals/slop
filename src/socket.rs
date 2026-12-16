@@ -103,6 +103,16 @@ fn err(msg: impl std::fmt::Display) -> Value {
 }
 
 async fn conn(stream: UnixStream, h: SessionHandle, sock: PathBuf) {
+    let mut child = None;
+    serve_conn(stream, &h, &sock, &mut child).await;
+    // a child holds its connection open: closed without child_done, it was killed
+    if let Some(id) = child {
+        let _ = h.events.send(Event::ChildDone { id, ok: false });
+    }
+}
+
+/// `child` is the nested agent registered on this connection and not done yet.
+async fn serve_conn(stream: UnixStream, h: &SessionHandle, sock: &Path, child: &mut Option<String>) {
     let (r, mut w) = stream.into_split();
     let mut r = BufReader::new(r);
     loop {
@@ -147,7 +157,20 @@ async fn conn(stream: UnixStream, h: SessionHandle, sock: PathBuf) {
                 }
             }
         }
-        let reply = handle_op(&h, &sock, &req);
+        let reply = if req["op"] == "child_done" {
+            match child.take() {
+                Some(id) => {
+                    let _ = h.events.send(Event::ChildDone { id, ok: req["success"] == true });
+                    json!({"ok": true})
+                }
+                None => err("child_done requires register_child on the same connection"),
+            }
+        } else {
+            handle_op(h, sock, &req)
+        };
+        if req["op"] == "register_child" && reply["ok"] == true {
+            *child = req["id"].as_str().map(str::to_string);
+        }
         if write_json(&mut w, &reply).await.is_err() {
             return;
         }
@@ -196,7 +219,8 @@ fn handle_op(h: &SessionHandle, sock: &Path, req: &Value) -> Value {
         "register_child" => match (str_field("id"), str_field("socket")) {
             (Some(id), Some(socket)) => {
                 h.state.lock().unwrap().children.push((id.clone(), socket.clone()));
-                let _ = h.events.send(Event::ChildRegistered { id, socket });
+                let _ =
+                    h.events.send(Event::ChildRegistered { id, socket, task: str_field("task").unwrap_or_default() });
                 json!({"ok": true})
             }
             _ => err("register_child requires id and socket"),
@@ -205,21 +229,26 @@ fn handle_op(h: &SessionHandle, sock: &Path, req: &Value) -> Value {
     }
 }
 
+type Reader = BufReader<tokio::net::unix::OwnedReadHalf>;
+type Writer = tokio::net::unix::OwnedWriteHalf;
+
 /// Send one request line, return the one reply line.
 async fn request(socket: &Path, req: &str) -> Result<Value> {
     let (mut r, mut w) = connect(socket).await?;
+    exchange(&mut r, &mut w, req).await
+}
+
+async fn exchange(r: &mut Reader, w: &mut Writer, req: &str) -> Result<Value> {
     w.write_all(req.trim_end().as_bytes()).await?;
     w.write_all(b"\n").await?;
-    let line = tokio::time::timeout(Duration::from_secs(10), read_line(&mut r))
+    let line = tokio::time::timeout(Duration::from_secs(10), read_line(r))
         .await
         .map_err(|_| anyhow!("timed out waiting for reply"))??
         .ok_or_else(|| anyhow!("connection closed without reply"))?;
     Ok(serde_json::from_str(&line)?)
 }
 
-async fn connect(
-    socket: &Path,
-) -> Result<(BufReader<tokio::net::unix::OwnedReadHalf>, tokio::net::unix::OwnedWriteHalf)> {
+async fn connect(socket: &Path) -> Result<(Reader, Writer)> {
     let s = tokio::time::timeout(TIMEOUT, UnixStream::connect(socket))
         .await
         .map_err(|_| anyhow!("connect timeout: {}", socket.display()))??;
@@ -227,14 +256,30 @@ async fn connect(
     Ok((BufReader::new(r), w))
 }
 
+/// The connection to the parent session, open while this one runs.
+pub struct Parent(Reader, Writer);
+
 /// If SLOP_SOCKET (parent) is set, send register_child. Best effort.
-pub async fn register_with_parent(id: &str, my_socket: &str) {
-    let Ok(parent) = std::env::var("SLOP_SOCKET") else { return };
-    if parent.is_empty() || parent == my_socket {
-        return;
+pub async fn register_with_parent(id: &str, my_socket: &str, task: &str) -> Option<Parent> {
+    let parent = std::env::var("SLOP_SOCKET").ok().filter(|p| !p.is_empty() && p != my_socket)?;
+    let task: String = task.chars().take(4000).collect();
+    let req = json!({"op": "register_child", "id": id, "socket": my_socket, "task": task}).to_string();
+    tokio::time::timeout(TIMEOUT, async {
+        let (mut r, mut w) = connect(Path::new(&parent)).await?;
+        exchange(&mut r, &mut w, &req).await?;
+        anyhow::Ok(Parent(r, w))
+    })
+    .await
+    .ok()?
+    .ok()
+}
+
+impl Parent {
+    /// Tell the parent how the task ended. Best effort.
+    pub async fn done(mut self, success: bool) {
+        let req = json!({"op": "child_done", "success": success}).to_string();
+        let _ = tokio::time::timeout(TIMEOUT, exchange(&mut self.0, &mut self.1, &req)).await;
     }
-    let req = json!({"op": "register_child", "id": id, "socket": my_socket}).to_string();
-    let _ = tokio::time::timeout(TIMEOUT, request(Path::new(&parent), &req)).await;
 }
 
 const USAGE: &str = "usage: slop ctl list\n       slop ctl <id|socket> status|interrupt|clear|compact|subscribe\n       slop ctl <id|socket> model <name>\n       slop ctl <id|socket> inject <text...|->\n       slop ctl <id|socket> raw '<json>'";
@@ -435,9 +480,31 @@ mod tests {
         let v = req(&t, json!({"op": "register_child", "id": "c1", "socket": "/x/c1.sock"})).await;
         assert_eq!(v["ok"], true);
         assert_eq!(t.h.state.lock().unwrap().children, vec![("c1".to_string(), "/x/c1.sock".to_string())]);
-        assert_eq!(rx.recv().await.unwrap(), Event::ChildRegistered { id: "c1".into(), socket: "/x/c1.sock".into() });
+        assert_eq!(
+            rx.recv().await.unwrap(),
+            Event::ChildRegistered { id: "c1".into(), socket: "/x/c1.sock".into(), task: String::new() }
+        );
         let v = req(&t, json!({"op": "status"})).await;
         assert_eq!(v["children"][0]["id"], "c1");
+    }
+
+    #[tokio::test]
+    async fn child_end_is_reported_or_noticed() {
+        let t = setup("s4b").await;
+        for (report, ok) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let mut rx = t.h.subscribe();
+            let (mut r, mut w) = connect(&t.sock).await.unwrap();
+            let reg = json!({"op": "register_child", "id": "c", "socket": "/x", "task": "count"}).to_string();
+            exchange(&mut r, &mut w, &reg).await.unwrap();
+            assert!(matches!(rx.recv().await.unwrap(), Event::ChildRegistered { task, .. } if task == "count"));
+            if let Some(success) = report {
+                let done = json!({"op": "child_done", "success": success}).to_string();
+                assert_eq!(exchange(&mut r, &mut w, &done).await.unwrap()["ok"], true);
+            }
+            drop((r, w));
+            assert_eq!(rx.recv().await.unwrap(), Event::ChildDone { id: "c".into(), ok });
+            assert!(rx.try_recv().is_err(), "reported once");
+        }
     }
 
     #[tokio::test]

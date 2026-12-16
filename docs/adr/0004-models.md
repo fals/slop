@@ -19,6 +19,9 @@ Three backends behind one `complete(system, messages) -> stream of text` functio
    history goes in flattened as the first message. This uses the user's own Claude
    login and plan through Anthropic's own client. Measured cost: ~550 extra input
    tokens per session (Claude Code's own preamble, cached) and ~0.8 s startup once.
+   To stop a reply after its command, slop sends a stream-json interrupt, which Claude
+   Code reports to the model as `[Request interrupted by user]`. The system prompt for
+   this provider says that this marker is not from the user.
 
 Slop never reads, copies or replays Claude Code's stored OAuth credentials. Using a
 subscription is done only through Anthropic's own client (option 3) or a proxy the

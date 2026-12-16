@@ -13,7 +13,9 @@ Requests:
 - `{"op":"interrupt"}` -> cancel the current model call / command
 - `{"op":"subscribe"}` -> stream every event (`{"event":...}`) until disconnect
 - `{"op":"clear"}`, `{"op":"compact"}`, `{"op":"model","model":"..."}`
-- `{"op":"register_child","id":"...","socket":"..."}` -> used by nested agents
+- `{"op":"register_child","id":"...","socket":"...","task":"..."}` -> used by nested agents,
+  which keep the connection open and end with `{"op":"child_done","success":true}`. If it
+  closes without that, the child was killed. The parent emits `child_done` either way.
 
 Env exported to every bash command: `SLOP_SESSION_ID`, `SLOP_SOCKET`.
 Nested agents: the model runs `slop -p "task"` from bash. The child sees

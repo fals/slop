@@ -765,7 +765,7 @@ fn strip_xml_tail(cmd: &str) -> String {
 
 /// Whether a fence with this language is a command to run. Only `bash` is: a ```sh
 /// block is an example for the user, and running it would act on their behalf.
-fn is_command(lang: &str) -> bool {
+pub fn is_command(lang: &str) -> bool {
     lang.trim().eq_ignore_ascii_case("bash")
 }
 

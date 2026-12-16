@@ -2,6 +2,23 @@
 
 Notable changes to slop, newest release first.
 
+## v0.3.0
+
+- TUI: a command shows as `● Bash(...)` with its output under it. The dot blinks while
+  it runs, then turns green, or red if it failed or was interrupted.
+- TUI: messages queued during a turn stay below that turn's output.
+- TUI: commands fold to one line; click one to unfold it, or press Ctrl+O for all. Long
+  output unfolds the same way.
+- TUI: typing `/` opens a menu of commands and skills with descriptions; Enter runs the
+  selected one. `/help` and `/skills` are readable tables.
+- TUI: a sub-agent shows as `● Agent(task)` with the same dot as a command, and the status
+  bar counts the running ones. New socket op and event: `child_done`.
+- `claude-cli`: the model no longer takes slop's own stop after each command for an
+  interrupt by you.
+- TUI: URLs are underlined, and a click opens them in the browser.
+- TUI: context that hooks add for the model, such as at `SessionStart`, folds to one
+  line, and a resumed session shows your messages without it.
+
 ## v0.2.0
 
 - TUI: drag with the mouse to select transcript text; releasing copies it.

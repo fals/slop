@@ -102,9 +102,17 @@ pub enum Event {
     TurnDone {
         final_text: String,
     },
+    /// A nested agent started; `task` is its prompt.
     ChildRegistered {
         id: String,
         socket: String,
+        #[serde(default)]
+        task: String,
+    },
+    /// It ended; `ok` is false if its task failed or it was killed.
+    ChildDone {
+        id: String,
+        ok: bool,
     },
     ModelChanged {
         model: String,

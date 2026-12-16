@@ -140,6 +140,7 @@ fn shows_prompt_and_runs_a_turn() {
     let s = t.wait_for("tui-cmd-output");
     assert!(s.contains("hello there"));
     assert_eq!(s.matches("echo tui-cmd-output").count(), 1, "the command shows once:\n{s}");
+    assert_eq!(t.color_of("●"), Some(vt100::Color::Idx(2)), "green when it succeeded");
     t.quit();
 }
 
@@ -244,7 +245,9 @@ fn background_sub_agent_reports_back_after_the_turn_ends() {
     t.key(b"\r");
     let s = t.wait_until("an idle parent", |s| s.contains("TURN-OVER") && !s.contains("esc to interrupt"));
     assert!(!s.contains("CHILD-ANSWER-42"), "the parent waited for its sub-agent:\n{s}");
-    t.wait_for("PARENT-SAW-IT");
+    let s = t.wait_for("PARENT-SAW-IT");
+    assert!(s.contains("Agent result(count)") && !s.contains("agent running"), "{s}");
+    assert_eq!(t.color_of("● Agent(child task)"), Some(vt100::Color::Idx(2)), "green when it succeeded");
     assert!(model.last_user(2).contains("child task"));
     let result = model.last_user(3);
     assert!(result.contains("[sub-agent result: count]\nCHILD-ANSWER-42"), "{result}");
@@ -270,6 +273,94 @@ fn dragging_the_mouse_copies_to_the_clipboard() {
     t.wait_for("copied 8 characters");
     let raw = String::from_utf8_lossy(&t.raw.lock().unwrap()).into_owned();
     assert!(raw.contains("\x1b]52;c;dGhlIGpvYi4=\x07"), "no OSC 52 with \"the job.\"");
+    t.quit();
+}
+
+/// Press and release the left button on the first cell of `needle`.
+fn click(t: &mut Tui, needle: &str) {
+    let s = t.wait_for(needle);
+    let (row, l) = s.lines().enumerate().find(|(_, l)| l.contains(needle)).unwrap();
+    let (row, col) = (row + 1, l[..l.find(needle).unwrap()].chars().count() + 1);
+    t.key(format!("\x1b[<0;{col};{row}M").as_bytes());
+    t.key(format!("\x1b[<0;{col};{row}m").as_bytes());
+}
+
+#[test]
+fn clicking_a_command_unfolds_and_folds_it() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\necho first-cmd\necho second-cmd >/dev/null\n```", "Finished the job."]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for_prompt();
+    t.type_str("go");
+    t.key(b"\r");
+    let s = t.wait_for("Finished the job.");
+    assert!(s.contains("Bash(echo first-cmd … +1 lines)") && !s.contains("second-cmd"), "{s}");
+    click(&mut t, "Bash(echo first-cmd");
+    t.wait_for("second-cmd");
+    click(&mut t, "echo second-cmd");
+    t.wait_until("folded again", |s| !s.contains("second-cmd"));
+    t.key(b"\x0f"); // Ctrl+O
+    t.wait_for("second-cmd");
+    t.quit();
+}
+
+#[test]
+fn running_command_blinks_and_turns_red_when_interrupted() {
+    let env = Env::new();
+    let model = FakeModel::start(&["```bash\nsleep 30\n```"]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for_prompt();
+    t.type_str("go");
+    t.key(b"\r");
+    t.wait_for("● Bash(sleep 30)");
+    t.wait_until("the dot to blink off", |s| s.contains("Bash(sleep 30)") && !s.contains('●'));
+    t.wait_for("● Bash(sleep 30)");
+    t.key(b"\x1b");
+    t.wait_for("[exit ");
+    assert_eq!(t.color_of("●"), Some(vt100::Color::Idx(1)));
+    t.quit();
+}
+
+#[test]
+fn clicking_a_url_opens_the_browser() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let bin = env.home().join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let opened = env.home().join("opened");
+    for name in ["xdg-open", "open"] {
+        let p = bin.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '%s' \"$*\" > '{}'\n", opened.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let model = FakeModel::start(&["See [it](https://example.com/a?b=1&c=$(id))."]);
+    let mut t = Tui::start(&env, &model, &[("PATH", &path)]);
+    t.wait_for_prompt();
+    t.type_str("go");
+    t.key(b"\r");
+    click(&mut t, "example.com");
+    t.wait_for("opening https://example.com/a");
+    t.wait_until("the opener to run", |_| {
+        std::fs::read_to_string(&opened).is_ok_and(|s| s == "https://example.com/a?b=1&c=$(id)")
+    });
+    t.quit();
+}
+
+#[test]
+fn slash_opens_a_menu_and_enter_runs_the_selection() {
+    let env = Env::new();
+    let model = FakeModel::start(&[]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for_prompt();
+    t.type_str("/");
+    let s = t.wait_for("Show or switch the model");
+    assert!(s.contains("/compact") && s.contains("/quit"), "{s}");
+    t.type_str("st");
+    t.wait_until("the filtered menu", |s| s.contains("/status") && !s.contains("/compact"));
+    t.key(b"\r");
+    t.wait_for("busy false");
+    assert_eq!(model.count(), 0);
     t.quit();
 }
 
