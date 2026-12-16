@@ -354,6 +354,12 @@ impl Session {
             self.emit(Event::AssistantDone { text: text.clone() });
 
             let mut blocks = parse_bash_blocks(&text);
+            let warned = self.msgs.iter().rev().nth(1).is_some_and(|m| m.content == FORMAT_ERROR);
+            if blocks.is_empty() && looks_like_tool_call(&text) && !warned {
+                // An attempted action in a format we do not run: say so, don't end the turn.
+                self.push(Message::user(FORMAT_ERROR));
+                continue;
+            }
             if blocks.is_empty() {
                 let out = self.hook(HookEvent::Stop, None, json!({ "stop_hook_active": stop_hook_active })).await;
                 if let Some(reason) = out.block {
@@ -582,7 +588,8 @@ pub fn build_system(cfg: &Config, skills_section: &str) -> String {
 \n\
 # How to act\n\
 - To run a command, reply with exactly ONE fenced block: ```bash ... ```. Everything else in the reply is \
-your reasoning or explanation. Never put more than one bash block in a reply; only the first is run.\n\
+your reasoning or explanation. Never put more than one bash block in a reply; only the first is run. \
+There is no tool-calling API: never write tool-call XML such as <invoke>.\n\
 - You will receive the result in the next message as <returncode> and <output> (stdout and stderr merged).\n\
 - Each command runs in a fresh `bash -c` in {cwd}. Nothing persists between commands: no `cd`, exports or \
 shell state. Chain with `&&` or use absolute paths.\n\
@@ -642,18 +649,33 @@ independent subtasks.\n\
 
 /// All complete ```bash / ```sh / ```shell fenced blocks, in order. Blocks in
 /// other languages are skipped; an unterminated fence yields nothing.
+const FORMAT_ERROR: &str = "Your reply contained no runnable command. Tool-call XML (<invoke>, \
+<function_calls>) is not supported here. To run a command, reply with exactly one fenced ```bash block. \
+If you are finished, reply with your final answer and no code fence.";
+
+/// Tool-call syntax from other harnesses, or a fence that never closed.
+fn looks_like_tool_call(text: &str) -> bool {
+    text.contains("<invoke") || text.contains("<function_calls") || text.contains("<parameter name=")
+        || text.lines().any(|l| matches!(l.trim(), "```bash" | "```sh" | "```shell"))
+}
+
 pub fn parse_bash_blocks(text: &str) -> Vec<String> {
+    let opener = |t: &str| {
+        t.strip_prefix("```").map(|lang| matches!(lang.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "shell"))
+    };
     let mut out = Vec::new();
     let mut cur: Option<(bool, Vec<&str>)> = None;
     for line in text.lines() {
         let t = line.trim();
         match &mut cur {
             None => {
-                if let Some(lang) = t.strip_prefix("```") {
-                    let lang = lang.trim().to_ascii_lowercase();
-                    cur = Some((matches!(lang.as_str(), "bash" | "sh" | "shell"), Vec::new()));
+                if let Some(is_bash) = opener(t) {
+                    cur = Some((is_bash, Vec::new()));
                 }
             }
+            // A ```bash line always opens a command, even inside another fence:
+            // a stray bare fence earlier in the reply must not swallow it.
+            Some((false, _)) if opener(t) == Some(true) => cur = Some((true, Vec::new())),
             Some((is_bash, lines)) => {
                 if t == "```" {
                     if *is_bash {
@@ -812,6 +834,15 @@ pub async fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stray_fence_does_not_swallow_bash_block() {
+        let t = "<invoke name=\"bash\">x</invoke>\n```\n\nI'll run it properly:\n\n```bash\nls -la\n```\n";
+        assert_eq!(parse_bash_blocks(t), vec!["ls -la".to_string()]);
+        assert!(looks_like_tool_call("<invoke name=\"bash\">"));
+        assert!(looks_like_tool_call("```bash\nls"));
+        assert!(!looks_like_tool_call("All done, tests pass."));
+    }
 
     fn tok() -> CancellationToken {
         CancellationToken::new()

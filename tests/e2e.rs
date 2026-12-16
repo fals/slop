@@ -193,3 +193,18 @@ fn bare_skips_hooks_skills_and_instructions() {
     }
     assert!(!user.contains("MARKER-HOOK"), "hook ran: {user}");
 }
+
+#[test]
+fn tool_call_xml_gets_format_feedback_not_a_final_answer() {
+    let env = Env::new();
+    let model = FakeModel::start(&[
+        "<invoke name=\"bash\"><parameter name=\"command\">ls</parameter></invoke>",
+        "```bash\necho recovered\n```",
+        "finished",
+    ]);
+    let (stdout, stderr, ok) = run(&env, &model, "x");
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim(), "finished");
+    assert!(model.last_user(1).contains("not supported"), "{}", model.last_user(1));
+    assert!(model.last_user(2).contains("recovered"));
+}

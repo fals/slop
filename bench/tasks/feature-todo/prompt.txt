@@ -1,0 +1,1 @@
+Add a `done N` command to todo.py that marks item N (1-based, as shown by `list`) as done, and make `list` show done items with `[x]` instead of `[ ]`. `done` with an invalid N must print an error to stderr and exit with status 1. Existing data files without the new information must keep working. Keep the existing commands' behaviour.
