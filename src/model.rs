@@ -213,6 +213,8 @@ struct CliProc {
     known: Vec<Message>,
     /// Usage of the last turn.
     usage: Usage,
+    /// Session total reported by the last `result` (`modelUsage`).
+    total: Usage,
 }
 
 impl CliProc {
@@ -249,6 +251,7 @@ impl CliProc {
             system: system.to_string(),
             known: Vec::new(),
             usage: Usage::default(),
+            total: Usage::default(),
         })
     }
 
@@ -263,6 +266,18 @@ impl CliProc {
 
     fn stderr(&self) -> String {
         truncate(self.stderr.lock().unwrap().trim(), ERR_BODY_MAX)
+    }
+
+    /// This turn's usage from the session's running total.
+    fn turn_usage(&mut self, total: Usage) -> Usage {
+        let p = std::mem::replace(&mut self.total, total);
+        Usage {
+            input: total.input.saturating_sub(p.input),
+            cache_write: total.cache_write.saturating_sub(p.cache_write),
+            cache_read: total.cache_read.saturating_sub(p.cache_read),
+            output: total.output.saturating_sub(p.output),
+            calls: 1,
+        }
     }
 
     /// Send one user turn, stream the reply until its `result` event.
@@ -297,13 +312,13 @@ impl CliProc {
                         self.stdin.flush().await.context("interrupting claude")?;
                     }
                 }
-                CliEv::Result { usage, .. } if stopped => {
-                    self.usage = Usage { calls: 1, ..usage };
+                CliEv::Result { usage: total, .. } if stopped => {
+                    self.usage = self.turn_usage(total);
                     return Ok(text);
                 }
                 CliEv::Result { text: t, is_error: true, .. } => bail!("claude error: {t} {}", self.stderr()),
-                CliEv::Result { text: t, is_error: false, usage } => {
-                    self.usage = Usage { calls: 1, ..usage };
+                CliEv::Result { text: t, is_error: false, usage: total } => {
+                    self.usage = self.turn_usage(total);
                     if text.is_empty() {
                         on_delta(&t);
                         text = t;
@@ -371,7 +386,12 @@ async fn read_sse(
                 Ev::Delta(d) => {
                     text.push_str(&d);
                     if !on_delta(&d) {
-                        return Ok(text); // dropping the response closes the stream
+                        // Dropping the response closes the stream, before the
+                        // provider's final usage: estimate output (~4 chars/token).
+                        if usage.output == 0 {
+                            usage.output = text.chars().count().div_ceil(4) as u64;
+                        }
+                        return Ok(text);
                     }
                 }
                 Ev::Usage(u) => usage.add(u),
@@ -458,7 +478,25 @@ fn openai_body(model: &str, max_tokens: u32, system: &str, messages: &[Message])
            "stream_options": {"include_usage": true}})
 }
 
-/// Anthropic usage object (also used by Claude Code's `result` event).
+/// Claude Code's `modelUsage`: running totals for the session, per model.
+/// Unlike the `result` event's `usage` (zeros after an interrupt), it counts
+/// every token billed, including output generated before a cut.
+fn model_usage_total(m: &Value) -> Usage {
+    let mut u = Usage::default();
+    for v in m.as_object().into_iter().flat_map(|o| o.values()) {
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        u.add(Usage {
+            input: n("inputTokens"),
+            cache_write: n("cacheCreationInputTokens"),
+            cache_read: n("cacheReadInputTokens"),
+            output: n("outputTokens"),
+            calls: 0,
+        });
+    }
+    u
+}
+
+/// Anthropic usage object.
 fn anthropic_usage(u: &Value) -> Usage {
     let n = |k: &str| u[k].as_u64().unwrap_or(0);
     Usage {
@@ -533,7 +571,7 @@ fn parse_cli_line(line: &str) -> CliEv {
         Some("result") => CliEv::Result {
             text: v["result"].as_str().unwrap_or_default().to_string(),
             is_error: v["is_error"].as_bool().unwrap_or(false),
-            usage: anthropic_usage(&v["usage"]),
+            usage: model_usage_total(&v["modelUsage"]),
         },
         _ => CliEv::Skip,
     }
@@ -629,7 +667,7 @@ mod tests {
         assert_eq!(parse_cli_line(r#"{"type":"system","subtype":"init"}"#), CliEv::Skip);
         assert_eq!(parse_cli_line("garbage"), CliEv::Skip);
         assert_eq!(
-            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done","usage":{"input_tokens":2,"cache_creation_input_tokens":500,"cache_read_input_tokens":7,"output_tokens":9}}"#),
+            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done","usage":{"output_tokens":0},"modelUsage":{"m1":{"inputTokens":1,"cacheCreationInputTokens":500,"cacheReadInputTokens":7,"outputTokens":4},"m2":{"inputTokens":1,"outputTokens":5}}}"#),
             CliEv::Result {
                 text: "done".into(),
                 is_error: false,

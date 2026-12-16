@@ -169,11 +169,11 @@ fn verbose_reports_token_usage() {
     let line = stderr.lines().find(|l| l.starts_with("usage: ")).expect(&stderr);
     let u: serde_json::Value = serde_json::from_str(&line["usage: ".len()..]).unwrap();
     assert_eq!(u["calls"], 2);
-    // the first reply is cut after its command, before the provider's usage
-    // chunk arrives, so only the second call's tokens are known
+    // the first reply is cut right after "```bash\ntrue\n```" (16 chars), before the
+    // provider's usage chunk: its output is estimated at ~4 chars/token, input unknown
     assert_eq!(u["input"], 60);
     assert_eq!(u["cache_read"], 40);
-    assert_eq!(u["output"], 10);
+    assert_eq!(u["output"], 10 + 4);
     assert_eq!(model.requests.lock().unwrap()[0]["stream_options"]["include_usage"], true);
 }
 

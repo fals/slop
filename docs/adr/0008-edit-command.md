@@ -28,6 +28,14 @@ Traces showed command time negligible and the loss in the model's action format:
 Result (5 tasks, sonnet): slop 72-75 s, 100% hidden checks, 18-20 calls, against Claude
 Code 75-84 s, 100%, 22-23 calls.
 
-## Consequences
-Cut replies lose the provider's final usage numbers (HTTP) or report partial usage
-(claude-cli), so token counts after this change undercount.
+## Token accounting
+After an interrupt Claude Code's `result.usage` is all zeros; its `modelUsage` (session
+running totals per model) still counts every billed token, including output generated
+before the cut. claude-cli turn usage is therefore the change in `modelUsage` since the
+previous turn: exact, and the same field the benchmark reads for Claude Code. On HTTP
+backends a cut stream never delivers the final usage chunk; output is then estimated at
+~4 chars/token.
+
+Measured (5 tasks, sonnet, slop 2 runs vs Claude Code baseline): total tokens 54-64k vs
+718-810k (-92%), uncached 31-35k vs 50-54k (-35..-40%), output 7.2-8.5k vs 10.5-12.5k
+(-30%), time 63-72 s vs 75-84 s, 100% hidden checks on both.
