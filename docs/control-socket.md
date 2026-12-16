@@ -1,17 +1,18 @@
 # Control socket
 
-Every slop session, TUI or headless, listens on its own Unix socket. Through it you
-(or another agent) can inject messages, interrupt, watch every event, and see nested
-agents ([ADR 0003](adr/0003-session-socket.md)).
+Every slop session, TUI or headless, listens on its own Unix socket. This page is
+for anyone who wants to script a session or build an integration: it covers the
+`slop ctl` client, nested agents and the wire protocol. The design record is
+[ADR 0003](adr/0003-session-socket.md).
 
-## Where
+## Socket location
 
 ```text
 $XDG_RUNTIME_DIR/slop/<session-id>.sock      # usually /run/user/$UID/slop/
 /tmp/slop-$UID/<session-id>.sock             # when XDG_RUNTIME_DIR is unset
 ```
 
-The directory is mode 0700 and the socket 0600: only your user can connect. slop
+The directory has mode 0700 and the socket 0600, so only your user can connect. slop
 refuses to use a socket directory owned by someone else or readable by others. The
 socket is removed when the session ends.
 
@@ -37,7 +38,7 @@ The target is a session id (looked up in the socket directory) or, if it contain
 | `list` | List live sessions; stale socket files are removed | `<id>  busy\|idle  <model>  <cwd>` per line |
 | `status` | Session state | Pretty JSON: `id`, `cwd`, `model`, `busy`, `socket`, `parent`, `children` |
 | `inject <text...>` | Queue a user message (words are joined with spaces); runs now if idle, after the current turn if busy | `{"ok":true,"queued":true}` |
-| `inject -` | Same, text read from stdin | |
+| `inject -` | Same, with the text read from stdin | `{"ok":true,"queued":true}` |
 | `interrupt` | Cancel the current model call or command | `{"ok":true}` |
 | `clear` | Clear the conversation | `{"ok":true}` |
 | `compact` | Compact the conversation | `{"ok":true}` |
@@ -58,7 +59,7 @@ slop ctl 6760a1b2c3d4 inject "also update the README when you are done"
 git diff | slop ctl 6760a1b2c3d4 inject -
 ```
 
-Stop a runaway command:
+Stop the running command or model call:
 
 ```sh
 slop ctl 6760a1b2c3d4 interrupt
@@ -100,8 +101,9 @@ slop ctl 6760a1c0beef interrupt
 
 ## Protocol
 
-Newline-delimited JSON. Send one request object per line; each request gets one reply
-line. A connection can carry many requests. Lines are limited to 1 MiB.
+The protocol is newline-delimited JSON. Send one request object per line. Each
+request gets one reply line, and a connection can carry many requests. A request
+line is limited to 1 MiB.
 
 | Request | Reply |
 |---|---|

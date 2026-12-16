@@ -1,9 +1,11 @@
 # Hooks
 
-slop runs Claude Code hooks: the same files, the same JSON shape, the same stdin
-input and the same exit-code and JSON output rules, so existing hooks work unchanged
-([ADR 0005](adr/0005-hooks.md)). The only tool is `Bash`, so tool hooks always see
-`tool_name: "Bash"`.
+slop runs Claude Code hooks. This page is for anyone writing a hook or reusing one
+from Claude Code: it lists the settings files, events, inputs and outputs.
+
+The files, JSON shape, stdin input, exit codes and JSON output follow Claude Code,
+so existing hooks work unchanged ([ADR 0005](adr/0005-hooks.md)). The only tool is
+`Bash`, so tool hooks always see `tool_name: "Bash"`.
 
 ## Where hooks are read from
 
@@ -17,7 +19,7 @@ are skipped):
 
 `--bare` disables all hooks.
 
-## Shape
+## Settings format
 
 ```json
 {
@@ -56,18 +58,19 @@ are skipped):
 | `SessionEnd` | Session shutdown | (none) | `reason: "exit"` |
 
 Every input also has `session_id`, `transcript_path`, `cwd` and `hook_event_name`.
-`tool_response.stdout` holds stdout and stderr merged, in the order they were written
-(as the model sees them, truncated to `output_limit`), so `stderr` is always empty:
-splitting the streams would lose their interleaving. `description` is empty: slop's
-only tool takes no description. Hook commands get `SLOP_SESSION_ID` and
-`CLAUDE_PROJECT_DIR`.
+
+- `tool_response.stdout` holds stdout and stderr merged in the order they were
+  written, truncated to `output_limit`, as the model sees them. `stderr` is always
+  empty.
+- `tool_input.description` is always empty: slop's only tool takes no description.
+- Hook commands also get `SLOP_SESSION_ID` in the environment.
 
 `Notification` and `SubagentStop` are not emitted: slop has no permission prompts or
 idle notices.
 
 ## Output: exit codes
 
-| Exit | Meaning |
+| Exit code | Meaning |
 |---|---|
 | 0 | Success. stdout is parsed as JSON if it starts with `{`. For `SessionStart` and `UserPromptSubmit`, plain stdout is added as context for the model. |
 | 2 | Block. stderr is the reason (see the table below). |
@@ -82,7 +85,7 @@ What a block does, per event:
 | `UserPromptSubmit` | The prompt is dropped; the reason is shown to the user |
 | `Stop` | The reason is sent to the model as a user message and the loop goes on (`stop_hook_active` is then `true`) |
 | `PreCompact` | A manual `/compact` is cancelled; auto-compaction still runs |
-| `SessionStart`, `SessionEnd` | Shown to the user only |
+| `SessionStart`, `SessionEnd` | Nothing is blocked; the reason is shown to the user |
 
 ## Output: JSON
 
@@ -94,7 +97,7 @@ On exit 0, a JSON object on stdout may contain:
 | `continue: false` + `stopReason` | Ends the turn with `stopReason` as the reply. `PreToolUse`: the command is not run. `PostToolUse`: the command ran, its output is kept, no further model call. `UserPromptSubmit`: the prompt is dropped. `Stop`: wins over `decision: "block"`. |
 | `systemMessage` | Shown to the user |
 | `hookSpecificOutput.additionalContext` | Context for the model (see below) |
-| `hookSpecificOutput.permissionDecision` | `"deny"` blocks (reason from `permissionDecisionReason`); `"allow"` runs; `"ask"` is not run (the model is told why): slop has no permission prompt, so a command that needs a person's yes never runs unattended |
+| `hookSpecificOutput.permissionDecision` | `"deny"` blocks, with the reason from `permissionDecisionReason`. `"allow"` runs the command. `"ask"` does not run it and tells the model why: slop has no permission prompt, so a command that needs a person's approval never runs. |
 | `hookSpecificOutput.updatedInput.command` | `PreToolUse`: run this command instead |
 
 Where context goes:
@@ -139,7 +142,7 @@ Add the git status as context at start:
   { "type": "command", "command": "git status --short" } ] } ] } }
 ```
 
-Rewrite a command (PreToolUse, JSON output):
+Rewrite a command with a `PreToolUse` hook that prints JSON:
 
 ```bash
 #!/usr/bin/env bash

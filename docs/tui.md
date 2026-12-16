@@ -1,7 +1,10 @@
 # TUI
 
-Run `slop` with no `-p` in a terminal. The screen has three parts: the transcript, a
-one-line status bar, and the input box.
+This page is the reference for slop's terminal UI: keys, slash commands, `@file`
+tags, colors and the status bar.
+
+Run `slop` without `-p` in a terminal. The screen has three parts: the transcript, a
+one-line status bar and the input box.
 
 ## Keys
 
@@ -37,7 +40,7 @@ current turn ends.
 | `/model <name>` | Switch model for the rest of the session |
 | `/skills` | List discovered skills |
 | `/skill <name> [text]` | Send the skill's body, followed by `text`, as your next message |
-| `/status` | Session id, model, cwd, socket, busy, parent and child sessions |
+| `/status` | Session id, model, working directory, socket, busy state, parent and child sessions |
 | `/quit`, `/exit` | Quit |
 
 ## `@file` tags
@@ -49,7 +52,7 @@ explain @src/main.rs and compare it with @"docs/some file.md"
 what is in @tests/
 ```
 
-- `@path` is relative to the cwd; `~/` and absolute paths work too. Quote paths with
+- `@path` is relative to the working directory; `~/` and absolute paths work too. Quote paths with
   spaces: `@"my file.txt"`.
 - A tag must start the message or follow whitespace (so `a@b.com` is not a tag).
 - Trailing punctuation (`,.;:!?)`) is ignored when the path without it exists.
@@ -59,10 +62,12 @@ what is in @tests/
   entries). Missing paths are left as plain text. The same file is attached once.
 - The transcript shows `attached: ...` under your message.
 
-**Completion:** while typing an `@partial`, a popup shows matching paths: entries of
-the named directory by prefix, then fuzzy matches, then a bounded search of the tree
-(skipping `.git`, `target`, `node_modules`, and hidden files unless the partial
-starts with `.`). Tab or Enter accepts, Up/Down select, Esc closes.
+### Completion
+
+While you type an `@partial`, a popup shows matching paths: entries of the named
+directory by prefix, then fuzzy matches, then a bounded search of the tree. The
+search skips `.git`, `target`, `node_modules`, and hidden files unless the partial
+starts with `.`. Tab or Enter accepts, Up and Down select, Esc closes.
 
 ## Colors
 
@@ -98,7 +103,7 @@ NO_COLOR=1 slop
 - tokens used this session: total (input, cache write, cache read and output)
   and, in brackets, how many of them were cache reads. Shown after the first model
   call.
-- the cwd, the session id and the control socket path
+- the working directory, the session id and the control socket path
 
 Command output in the transcript is shortened to 12 lines (`… N more lines`); the
 model still sees up to `output_limit` characters.

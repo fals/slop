@@ -1,26 +1,24 @@
 # slop documentation
 
-slop is a minimal coding agent harness written in Rust. Its only tool is bash: the
-model replies with one fenced ```` ```bash ```` block, slop runs it, and feeds the
-output back. Everything else (files, tests, git, sub-agents, MCP clients) is reached
-through the shell.
-
-## Pages
+This is the index of the user documentation for slop, a minimal coding agent harness
+whose only tool is bash. New here? Start with [Getting started](getting-started.md).
 
 | Page | What it covers |
 |---|---|
-| [Philosophy](philosophy.md) | The fixed core, and why integrations go through the socket |
-| [Getting started](getting-started.md) | Install, first run, TUI vs headless `-p`, the playground container |
-| [Providers](providers.md) | `claude-cli` (Claude subscription), `anthropic` API, OpenAI-compatible proxies |
-| [Configuration](configuration.md) | Config files and layering, every key, env vars, `--bare` |
+| [Getting started](getting-started.md) | Install, first run, TUI and headless mode |
+| [Providers](providers.md) | `claude-cli` (Claude subscription), the Anthropic API, OpenAI-compatible endpoints |
+| [Configuration](configuration.md) | Config files and layering, every key, environment variables, `--bare` |
 | [TUI](tui.md) | Keys, slash commands, `@file` tags, colors, the status bar |
 | [Hooks](hooks.md) | Claude Code compatible hooks: events, decisions, timeouts |
-| [Skills](skills.md) | `SKILL.md` format, discovery paths, progressive disclosure |
-| [Control socket](control-socket.md) | Per-session socket, NDJSON protocol, `slop ctl`, nested agents |
-| [Sessions](sessions.md) | Transcripts, `--continue` / `--resume`, compaction |
-| [How it works](how-it-works.md) | The agent loop, output handling, format errors |
-| [Benchmarks](benchmarks.md) | What `bench/` measures and how to run it |
+| [Skills](skills.md) | `SKILL.md` format, discovery paths, what goes into the prompt |
+| [Control socket](control-socket.md) | The per-session socket, `slop ctl`, the protocol, nested agents |
+| [Sessions](sessions.md) | Transcripts, `--continue` and `--resume`, compaction |
+| [How it works](how-it-works.md) | The agent loop, running commands, editing files, format errors |
+| [Philosophy](philosophy.md) | The fixed core, and how to build an integration on the socket |
+| [Benchmarks](benchmarks.md) | slop against Claude Code: results, method, how to rerun |
 | [FAQ](faq.md) | Short answers to common questions |
 
-Contributing: see [CONTRIBUTING.md](../CONTRIBUTING.md). Design decisions live in
-[docs/adr/](adr/).
+Also in this directory: the design decisions in [adr/](adr/) and the original brief
+for the project in [spec.md](spec.md). To change slop, read
+[CONTRIBUTING.md](../CONTRIBUTING.md). To try it in a container, see the
+[playground](../playground/README.md).
