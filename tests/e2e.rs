@@ -145,6 +145,40 @@ fn sh_block_is_an_example_for_the_user_and_is_not_run() {
 }
 
 #[test]
+fn project_hook_blocks_bare_cargo_test_only() {
+    use std::io::Write;
+    let hook = concat!(env!("CARGO_MANIFEST_DIR"), "/.claude/hooks/no-bare-cargo-test.py");
+    let exit = |command: &str| {
+        let mut c = std::process::Command::new("python3")
+            .arg(hook)
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": command}});
+        c.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        c.wait().unwrap().code()
+    };
+    for bad in [
+        "cargo test",
+        "cargo fmt && cargo test -q foo 2>&1 | tail",
+        "ls\nRUST_BACKTRACE=1 cargo +nightly test",
+        "timeout 60 cargo nextest run",
+        "cat > f <<'EOF'\nx\nEOF\ncargo t",
+    ] {
+        assert_eq!(exit(bad), Some(2), "{bad}");
+    }
+    for good in [
+        "prova run default --until done",
+        "cargo clippy --all-targets && cargo build --tests",
+        "grep -rn 'cargo test' docs",
+        "git commit -F - <<'EOF'\nDocs\n\ncargo test is blocked\nEOF",
+    ] {
+        assert_eq!(exit(good), Some(0), "{good}");
+    }
+}
+
+#[test]
 fn nested_agent_answers_through_bash() {
     let env = Env::new();
     let bin = env!("CARGO_BIN_EXE_slop");

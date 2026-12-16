@@ -33,6 +33,7 @@ contradicts an ADR needs a new or amended ADR in the same commit.
 ## Testing: prova is mandatory
 All test runs go through [prova](https://github.com/fals/prova), never bare
 `cargo test`, so every run lands in history (new / old / flaky failures).
+A project hook (`.claude/hooks/no-bare-cargo-test.py`) blocks bare `cargo test`.
 
 - Setup in a fresh clone: `prova init` (skills + this section), and after any change
   to the test setup `prova adopt` to compare with `prova.toml`, then
