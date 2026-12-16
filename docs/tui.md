@@ -111,5 +111,8 @@ NO_COLOR=1 slop
   call.
 - the session id, the working directory and the control socket path
 
+A command shows once, as the `bash` block of the reply. If a hook rewrote it, the
+command that ran follows as `$ command`.
+
 Command output in the transcript is shortened to 12 lines (`… N more lines`); the
 model still sees up to `output_limit` characters.

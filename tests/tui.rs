@@ -139,7 +139,7 @@ fn shows_prompt_and_runs_a_turn() {
     t.wait_for("Finished the job.");
     let s = t.wait_for("tui-cmd-output");
     assert!(s.contains("hello there"));
-    assert!(s.contains("echo tui-cmd-output"));
+    assert_eq!(s.matches("echo tui-cmd-output").count(), 1, "the command shows once:\n{s}");
     t.quit();
 }
 
