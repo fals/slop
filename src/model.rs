@@ -110,15 +110,12 @@ impl Model {
             Provider::Anthropic => {
                 let base = c.base_url.clone().or_else(|| env("ANTHROPIC_BASE_URL"));
                 let url = anthropic_url(base.as_deref());
-                let mut req = self
-                    .http
-                    .post(&url)
-                    .header("anthropic-version", "2023-06-01");
+                let mut req = self.http.post(&url).header("anthropic-version", "2023-06-01");
                 let key = match &c.api_key_env {
                     Some(k) => env(k).map(|v| ("x-api-key", v)),
-                    None => env("ANTHROPIC_API_KEY").map(|v| ("x-api-key", v)).or_else(|| {
-                        env("ANTHROPIC_AUTH_TOKEN").map(|v| ("authorization", format!("Bearer {v}")))
-                    }),
+                    None => env("ANTHROPIC_API_KEY")
+                        .map(|v| ("x-api-key", v))
+                        .or_else(|| env("ANTHROPIC_AUTH_TOKEN").map(|v| ("authorization", format!("Bearer {v}")))),
                 };
                 if let Some((h, v)) = key {
                     req = req.header(h, v);
@@ -301,7 +298,11 @@ impl CliProc {
             let Some(line) = self.lines.next_line().await.context("reading claude output")? else {
                 let status = self.child.wait().await.ok();
                 tokio::time::sleep(Duration::from_millis(50)).await; // let stderr drain
-                bail!("claude exited ({}) before replying: {}", status.map(|s| s.to_string()).unwrap_or_default(), self.stderr());
+                bail!(
+                    "claude exited ({}) before replying: {}",
+                    status.map(|s| s.to_string()).unwrap_or_default(),
+                    self.stderr()
+                );
             };
             match parse_cli_line(&line) {
                 CliEv::Delta(_) if stopped => {}
@@ -520,7 +521,9 @@ fn parse_anthropic(data: &str) -> Result<Ev> {
             Ev::Delta(v["delta"]["text"].as_str().unwrap_or_default().to_string())
         }
         Some("message_start") => Ev::Usage(anthropic_usage(&v["message"]["usage"])),
-        Some("message_delta") => Ev::Usage(Usage { output: v["usage"]["output_tokens"].as_u64().unwrap_or(0), ..Default::default() }),
+        Some("message_delta") => {
+            Ev::Usage(Usage { output: v["usage"]["output_tokens"].as_u64().unwrap_or(0), ..Default::default() })
+        }
         Some("message_stop") => Ev::Done,
         Some("error") => bail!(
             "{}: {}",
@@ -584,10 +587,24 @@ fn parse_cli_line(line: &str) -> CliEv {
 
 fn cli_args(system: &str, model: &str) -> Vec<String> {
     [
-        "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        "--input-format", "stream-json", "--tools", "", "--system-prompt", system, "--model", model,
-        "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
-        "--setting-sources", "",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--input-format",
+        "stream-json",
+        "--tools",
+        "",
+        "--system-prompt",
+        system,
+        "--model",
+        model,
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -600,7 +617,9 @@ fn cli_transcript(messages: &[Message]) -> String {
         let tag = role_str(m.role);
         s.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", m.content));
     }
-    s.push_str("Reply as the assistant to the last user turn above. Output only your reply, without <assistant> tags.\n");
+    s.push_str(
+        "Reply as the assistant to the last user turn above. Output only your reply, without <assistant> tags.\n",
+    );
     s
 }
 
@@ -672,7 +691,9 @@ mod tests {
         assert_eq!(parse_cli_line(r#"{"type":"system","subtype":"init"}"#), CliEv::Skip);
         assert_eq!(parse_cli_line("garbage"), CliEv::Skip);
         assert_eq!(
-            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done","usage":{"output_tokens":0},"modelUsage":{"m1":{"inputTokens":1,"cacheCreationInputTokens":500,"cacheReadInputTokens":7,"outputTokens":4},"m2":{"inputTokens":1,"outputTokens":5}}}"#),
+            parse_cli_line(
+                r#"{"type":"result","is_error":false,"result":"done","usage":{"output_tokens":0},"modelUsage":{"m1":{"inputTokens":1,"cacheCreationInputTokens":500,"cacheReadInputTokens":7,"outputTokens":4},"m2":{"inputTokens":1,"outputTokens":5}}}"#
+            ),
             CliEv::Result {
                 text: "done".into(),
                 is_error: false,
@@ -717,7 +738,11 @@ mod tests {
                     if let Some(h) = txt.find("\r\n\r\n") {
                         let cl = txt[..h]
                             .lines()
-                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
                             .unwrap_or(0);
                         if buf.len() >= h + 4 + cl {
                             break;
@@ -848,10 +873,18 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
         let tok = CancellationToken::new();
         let mut got = Vec::new();
         let mut msgs = vec![Message::user("first")];
-        let a = m.complete("sys", &msgs, &mut |d| {
-            got.push(d.to_string());
-            true
-        }, &tok).await.unwrap();
+        let a = m
+            .complete(
+                "sys",
+                &msgs,
+                &mut |d| {
+                    got.push(d.to_string());
+                    true
+                },
+                &tok,
+            )
+            .await
+            .unwrap();
         assert_eq!(a, "ok1");
         assert_eq!(got, ["o", "k1"]);
         msgs.push(Message::assistant(a));
@@ -872,7 +905,8 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
     async fn claude_cli_interrupt_kills_and_restarts() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("slow-claude");
-        std::fs::write(&bin, format!("#!/bin/sh\necho spawn >> {}\nsleep 30\n", dir.path().join("log").display())).unwrap();
+        std::fs::write(&bin, format!("#!/bin/sh\necho spawn >> {}\nsleep 30\n", dir.path().join("log").display()))
+            .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut c = cfg(Provider::ClaudeCli, String::new());

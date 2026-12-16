@@ -1,0 +1,145 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  # Rebuild the image of a release that is already published (its image job
+  # failed): runs only the image job, from the release's own tarballs.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published release tag, e.g. v0.1.0"
+        required: true
+  # Build every target when the release path changes, so a tag never finds a
+  # broken platform; publishing happens on tags only.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Dockerfile.release
+      - install.sh
+      - scripts/smoke.sh
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  binaries:
+    if: github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
+          # Both Apple targets on one runner: Intel Macs are cross-compiled on
+          # Apple silicon and smoke-tested through Rosetta.
+          - { os: macos-latest, targets: "aarch64-apple-darwin x86_64-apple-darwin" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # Per target: build, smoke-test the shipped binary on its own platform,
+      # check Linux binaries are static, and package it.
+      - name: Build, smoke test, package
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in ${{ matrix.targets }}; do
+            rustup target add "$t"
+            cargo build --release --locked --target "$t"
+            bin="target/$t/release/slop"
+            if [ "$t" = x86_64-apple-darwin ]; then
+              arch -x86_64 /bin/sh scripts/smoke.sh "$bin"
+            else
+              scripts/smoke.sh "$bin"
+            fi
+            case "$t" in
+              *linux*) file "$bin"; file "$bin" | grep -Eq "static(ally|-pie) linked" ;;
+            esac
+            name="slop-$t"
+            mkdir "$name"
+            cp "$bin" README.md LICENSE "$name"/
+            tar czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
+      # install.sh picks the tarball of the platform it runs on.
+      - name: Install script on this platform
+        run: |
+          SLOP_BASE_URL="file://$PWD" SLOP_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/slop" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slop-${{ matrix.os }}
+          path: slop-*.tar.gz*
+
+  publish:
+    needs: binaries
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the version slop reports
+        run: |
+          v=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml is $v"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cp install.sh dist/
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="## $GITHUB_REF_NAME" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: notes.md
+
+  # The image holds exactly the binaries the release published: it is built
+  # from the release's Linux tarballs.
+  image:
+    needs: publish
+    if: >-
+      always() && (needs.publish.result == 'success' ||
+      github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Linux tarballs of the release
+        run: |
+          gh release download "$TAG" -R "${{ github.repository }}" -D dist \
+            -p 'slop-*-unknown-linux-musl.tar.gz' -p 'slop-*-unknown-linux-musl.tar.gz.sha256'
+          (cd dist && sha256sum -c ./*.sha256)
+      - name: Binaries per Docker platform
+        run: |
+          mkdir -p image/amd64 image/arm64
+          tar xzf dist/slop-x86_64-unknown-linux-musl.tar.gz --strip-components=1 -C image/amd64
+          tar xzf dist/slop-aarch64-unknown-linux-musl.tar.gz --strip-components=1 -C image/arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: image
+          file: Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ env.TAG }}
+            ghcr.io/${{ github.repository }}:latest

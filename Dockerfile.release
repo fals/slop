@@ -1,0 +1,7 @@
+# The release image: the static slop binary built by the release workflow for
+# each platform, nothing else. Copy it into your own image (which needs bash):
+#   COPY --from=ghcr.io/fals/slop:latest /slop /usr/local/bin/slop
+FROM scratch
+ARG TARGETARCH
+COPY ${TARGETARCH}/slop /slop
+ENTRYPOINT ["/slop"]

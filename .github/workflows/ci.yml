@@ -1,0 +1,38 @@
+name: ci
+# Documentation alone does not run CI.
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "*.md", "assets/**", "LICENSE"]
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "*.md", "assets/**", "LICENSE"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    # Every platform a release ships for runs the whole suite, through prova
+    # (https://github.com/fals/prova), as locally.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - name: Install prova
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/fals/prova/main/install.sh | PROVA_INSTALL_DIR="$HOME/.local/bin" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: prova run default --until done
+        timeout-minutes: 12

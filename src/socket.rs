@@ -217,7 +217,9 @@ async fn request(socket: &Path, req: &str) -> Result<Value> {
     Ok(serde_json::from_str(&line)?)
 }
 
-async fn connect(socket: &Path) -> Result<(BufReader<tokio::net::unix::OwnedReadHalf>, tokio::net::unix::OwnedWriteHalf)> {
+async fn connect(
+    socket: &Path,
+) -> Result<(BufReader<tokio::net::unix::OwnedReadHalf>, tokio::net::unix::OwnedWriteHalf)> {
     let s = tokio::time::timeout(TIMEOUT, UnixStream::connect(socket))
         .await
         .map_err(|_| anyhow!("connect timeout: {}", socket.display()))??;
@@ -244,11 +246,8 @@ pub async fn ctl(args: &[String]) -> Result<()> {
         [l] if l == "list" => list().await,
         [_] => bail!("{USAGE}"),
         [target, op, rest @ ..] => {
-            let socket = if target.contains('/') {
-                PathBuf::from(target)
-            } else {
-                socket_dir().join(format!("{target}.sock"))
-            };
+            let socket =
+                if target.contains('/') { PathBuf::from(target) } else { socket_dir().join(format!("{target}.sock")) };
             run_op(&socket, op, rest).await
         }
     }
@@ -270,9 +269,9 @@ async fn list() -> Result<()> {
                 v["cwd"].as_str().unwrap_or("?")
             ),
             Err(e) => {
-                let refused = e
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound));
+                let refused = e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                    matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound)
+                });
                 if refused {
                     let _ = std::fs::remove_file(&p);
                 }

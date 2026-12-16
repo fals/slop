@@ -164,9 +164,7 @@ async fn headless(handle: agent::SessionHandle, prompt: String, verbose: bool) -
         };
         match ev {
             Event::CommandStart { command } if verbose => writeln!(err, "$ {command}")?,
-            Event::CommandDone { output, exit_code, .. } if verbose => {
-                writeln!(err, "{output}\n[exit {exit_code}]")?
-            }
+            Event::CommandDone { output, exit_code, .. } if verbose => writeln!(err, "{output}\n[exit {exit_code}]")?,
             Event::Hook { hook_event, text, .. } if verbose => writeln!(err, "[{hook_event}] {text}")?,
             Event::Info { text } if verbose => writeln!(err, "{text}")?,
             Event::Error { text } => {
