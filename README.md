@@ -45,6 +45,9 @@ the control socket is the integration API. There is no plugin system and no MCP
 client in the core. An editor, chat bot or CI job is a separate program that talks to
 a session over its socket. [Philosophy](docs/philosophy.md) explains why.
 
+slop is built with slop. The first release was bootstrapped with Claude Code; since
+then, slop works on its own code in its own terminal UI.
+
 ## Install
 
 Linux (x86_64, aarch64) and macOS (Apple silicon, Intel):

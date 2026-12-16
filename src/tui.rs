@@ -4,7 +4,9 @@ use crate::config::Config;
 use crate::types::{Command, Event};
 use crate::{skills, tags};
 use anyhow::Result;
-use crossterm::event::{self as ct, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+use crossterm::event::{
+    self as ct, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use futures_util::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -21,7 +23,7 @@ const MAX_INPUT_ROWS: usize = 8;
 const POPUP_ROWS: usize = 8;
 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const HELP: &str = "keys: Enter send | Alt+Enter, Shift+Enter, Ctrl+J newline | Esc interrupt | Ctrl+C clear/quit (twice) | Ctrl+D quit
-      PgUp/PgDn, Shift+Up/Down, mouse wheel scroll | Up/Down history | Tab complete @path | Ctrl+A/E/W/U edit
+      PgUp/PgDn, Shift+Up/Down, mouse wheel scroll | drag to copy | Up/Down history | Tab complete @path | Ctrl+A/E/W/U edit
 commands: /help /clear /compact /model [name] /skills /skill <name> [text] /status /quit
 tip: @path attaches a file or directory listing to your message";
 
@@ -80,6 +82,18 @@ pub struct App {
     /// Rows scrolled up from the bottom (0 = follow).
     scroll: usize,
     view_h: usize,
+    /// The transcript as last drawn: logical lines, wrapped rows, the screen area
+    /// and the index of its first row.
+    text: Vec<String>,
+    rows: Vec<Row>,
+    view: Rect,
+    top: usize,
+    /// Mouse selection, start and current end, as (row index, column).
+    sel: Option<((usize, usize), (usize, usize))>,
+    /// Selected text for the event loop to put on the clipboard.
+    copy: Option<String>,
+    /// Shown in the status bar until the next key or click.
+    note: String,
     last_ctrl_c: Option<Instant>,
     pub quit: bool,
     ended: bool,
@@ -97,6 +111,49 @@ fn clean(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// One row of the wrapped transcript: `text` starts at byte `start` of logical
+/// line `line`.
+struct Row {
+    line: usize,
+    start: usize,
+    text: String,
+}
+
+/// `wrap` with the place of each row in `s`, so a selection copies the text
+/// without the line breaks that wrapping added.
+fn wrap_rows(line: usize, s: &str, width: usize) -> Vec<Row> {
+    let mut pos = 0;
+    wrap(s, width)
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| {
+            // wrapping at a space drops that one space
+            if i > 0 && s[pos..].starts_with(' ') {
+                pos += 1;
+            }
+            let start = pos;
+            pos += text.len();
+            Row { line, start, text }
+        })
+        .collect()
+}
+
+/// Bytes of `s` under the screen columns `from..=to`.
+fn col_range(s: &str, from: usize, to: usize) -> std::ops::Range<usize> {
+    let (mut x, mut range) = (0, None::<std::ops::Range<usize>>);
+    for (i, c) in s.char_indices() {
+        let w = c.width().unwrap_or(0);
+        let end = i + c.len_utf8();
+        match &mut range {
+            Some(r) if x <= to || w == 0 => r.end = end,
+            None if w > 0 && x + w > from && x <= to => range = Some(i..end),
+            _ => {}
+        }
+        x += w;
+    }
+    range.unwrap_or(s.len()..s.len())
 }
 
 fn wrap(s: &str, width: usize) -> Vec<String> {
@@ -206,6 +263,13 @@ impl App {
             comp_dismissed: false,
             scroll: 0,
             view_h: 20,
+            text: Vec::new(),
+            rows: Vec::new(),
+            view: Rect::default(),
+            top: 0,
+            sel: None,
+            copy: None,
+            note: String::new(),
             last_ctrl_c: None,
             quit: false,
             ended: false,
@@ -370,18 +434,68 @@ impl App {
         self.insert(&s);
     }
 
-    pub fn on_mouse(&mut self, kind: MouseEventKind) {
-        match kind {
+    pub fn on_mouse(&mut self, m: MouseEvent) {
+        match m.kind {
             MouseEventKind::ScrollUp => self.scroll += 3,
             MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.note.clear();
+                let inside = self.view.contains((m.column, m.row).into()) && !self.rows.is_empty();
+                self.sel = inside.then(|| (self.cell(m), self.cell(m)));
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let end = self.cell(m);
+                if let Some(s) = &mut self.sel {
+                    s.1 = end;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let text = self.selected_text();
+                if text.is_empty() {
+                    self.sel = None;
+                } else {
+                    self.note = format!("copied {} characters", text.chars().count());
+                    self.copy = Some(text);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// The transcript cell under the mouse, clamped to what is on screen.
+    fn cell(&self, m: MouseEvent) -> (usize, usize) {
+        let y = m.row.saturating_sub(self.view.y).min(self.view.height.saturating_sub(1));
+        let row = (self.top + y as usize).min(self.rows.len().saturating_sub(1));
+        (row, m.column.saturating_sub(self.view.x) as usize)
+    }
+
+    /// Selected bytes of wrapped row `i`. A click without a drag selects nothing.
+    fn selected(&self, i: usize) -> Option<std::ops::Range<usize>> {
+        let (a, b) = self.sel.filter(|(a, b)| a != b)?;
+        let (a, b) = (a.min(b), a.max(b));
+        let row = self.rows.get(i).filter(|_| (a.0..=b.0).contains(&i))?;
+        Some(col_range(&row.text, if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { usize::MAX }))
+    }
+
+    fn selected_text(&self) -> String {
+        let mut parts: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+        for (i, row) in self.rows.iter().enumerate() {
+            let Some(r) = self.selected(i) else { continue };
+            let end = row.start + r.end;
+            match parts.last_mut() {
+                Some((line, p)) if *line == row.line => p.end = end,
+                _ => parts.push((row.line, row.start + r.start..end)),
+            }
+        }
+        parts.into_iter().map(|(line, r)| &self.text[line][r]).collect::<Vec<_>>().join("\n")
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
         }
+        self.sel = None;
+        self.note.clear();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
@@ -685,6 +799,9 @@ impl App {
 
     fn status_text(&self) -> String {
         let mut s = String::from(" ");
+        if !self.note.is_empty() {
+            s.push_str(&format!("{} | ", self.note));
+        }
         if self.busy {
             s.push_str(&format!("{} working, esc to interrupt | ", SPINNER[self.tick % SPINNER.len()]));
         }
@@ -713,15 +830,28 @@ impl App {
         // transcript
         let h = trans.height as usize;
         self.view_h = h;
-        let wrapped: Vec<Line> = self
-            .lines()
-            .into_iter()
-            .flat_map(|(st, s)| wrap(&s, trans.width as usize).into_iter().map(move |r| Line::styled(r, st)))
-            .collect();
-        let max = wrapped.len().saturating_sub(h);
+        if self.view.width != trans.width {
+            self.sel = None; // rows wrap differently now
+        }
+        self.view = trans;
+        let (styles, text): (Vec<Style>, Vec<String>) = self.lines().into_iter().unzip();
+        self.rows = text.iter().enumerate().flat_map(|(i, s)| wrap_rows(i, s, trans.width as usize)).collect();
+        self.text = text;
+        let max = self.rows.len().saturating_sub(h);
         self.scroll = self.scroll.min(max);
-        let start = max - self.scroll;
-        let vis: Vec<Line> = wrapped.into_iter().skip(start).take(h).collect();
+        self.top = max - self.scroll;
+        let vis: Vec<Line> = (self.top..self.rows.len().min(self.top + h))
+            .map(|i| {
+                let row = &self.rows[i];
+                let r = self.selected(i).unwrap_or(0..0);
+                Line::from(vec![
+                    Span::raw(&row.text[..r.start]),
+                    Span::styled(&row.text[r.clone()], Style::default().add_modifier(Modifier::REVERSED)),
+                    Span::raw(&row.text[r.end..]),
+                ])
+                .style(styles[row.line])
+            })
+            .collect();
         f.render_widget(Paragraph::new(vis), trans);
 
         // status bar
@@ -812,6 +942,16 @@ fn setup() -> Result<Term> {
     Ok(Terminal::new(CrosstermBackend::new(out))?)
 }
 
+/// OSC 52: the terminal sets the clipboard, so it also works over ssh, in a
+/// sandbox and in tmux (with `set-clipboard on`).
+fn set_clipboard(text: &str) -> Result<()> {
+    use base64::Engine;
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{}\x07", base64::engine::general_purpose::STANDARD.encode(text))?;
+    Ok(out.flush()?)
+}
+
 pub async fn run(handle: SessionHandle, cfg: Config) -> Result<()> {
     let mut rx = handle.subscribe();
     let mut app = App::new(handle.clone(), cfg);
@@ -839,6 +979,9 @@ async fn event_loop(term: &mut Term, app: &mut App, rx: &mut tokio::sync::broadc
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
+        if let Some(text) = app.copy.take() {
+            set_clipboard(&text)?;
+        }
         term.draw(|f| app.render(f))?;
         if app.quit {
             return Ok(());
@@ -847,7 +990,7 @@ async fn event_loop(term: &mut Term, app: &mut App, rx: &mut tokio::sync::broadc
             ev = events.next() => match ev {
                 Some(Ok(ct::Event::Key(k))) => app.on_key(k),
                 Some(Ok(ct::Event::Paste(s))) => app.on_paste(&s),
-                Some(Ok(ct::Event::Mouse(m))) => app.on_mouse(m.kind),
+                Some(Ok(ct::Event::Mouse(m))) => app.on_mouse(m),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(e.into()),
                 None => return Ok(()),
@@ -1090,6 +1233,36 @@ mod tests {
         let Command::User(sent) = rx.try_recv().unwrap() else { panic!() };
         assert!(sent.contains("<file path=\"src/main.rs\">") && sent.contains("<file path=\"Cargo.toml\">"));
         assert!(draw(&mut app, 60, 12).contains("attached: src/main.rs, Cargo.toml"));
+    }
+
+    #[test]
+    fn drag_copies_text_without_the_wrapping() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        app.on_event(Event::Info { text: "aaa bbb ccc ddd\nsecond".into() });
+        let s = draw(&mut app, 12, 12);
+        let y = s.lines().position(|l| l == "aaa bbb ccc").expect(&s) as u16;
+        let mouse = |app: &mut App, kind, column, row| {
+            app.on_mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE })
+        };
+        let left = MouseButton::Left;
+        // a click alone copies nothing
+        mouse(&mut app, MouseEventKind::Down(left), 4, y);
+        mouse(&mut app, MouseEventKind::Up(left), 4, y);
+        assert!(app.copy.is_none() && app.sel.is_none());
+        // from "bbb" across the wrapped row into the next line; backwards is the same
+        for (from, to) in [((4, y), (2, y + 2)), ((2, y + 2), (4, y))] {
+            mouse(&mut app, MouseEventKind::Down(left), from.0, from.1);
+            mouse(&mut app, MouseEventKind::Drag(left), to.0, to.1);
+            mouse(&mut app, MouseEventKind::Up(left), to.0, to.1);
+            assert_eq!(app.copy.take().as_deref(), Some("bbb ccc ddd\nsec"));
+        }
+        assert!(app.status_text().contains("copied 15 characters"));
+        key(&mut app, KeyCode::Char('x'));
+        assert!(app.sel.is_none() && !app.status_text().contains("copied"));
+        // wide characters take two columns
+        assert_eq!(col_range("a漢b", 2, 2), 1..4);
+        assert_eq!(col_range("ab", 5, 9), 2..2);
     }
 
     #[test]
