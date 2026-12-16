@@ -1,28 +1,641 @@
 //! Model backends (ADR 0004): anthropic, openai-compatible, claude-cli.
 //! One entry point: stream assistant text for a system prompt + transcript.
-use crate::config::ModelConfig;
-use crate::types::Message;
-use anyhow::Result;
+use crate::config::{ModelConfig, Provider};
+use crate::types::{Message, Role};
+use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio_util::sync::CancellationToken;
+
+const MAX_RETRIES: u32 = 3;
+const ERR_BODY_MAX: usize = 2048;
 
 pub struct Model {
     pub cfg: ModelConfig,
+    http: reqwest::Client,
+}
+
+/// One parsed streaming event.
+#[derive(Debug, PartialEq)]
+enum Ev {
+    Delta(String),
+    Done,
+    Skip,
+}
+
+/// Attempt failure: `Retry` is only used before any delta was emitted.
+enum Fail {
+    Retry(anyhow::Error),
+    Fatal(anyhow::Error),
+}
+
+fn interrupted() -> Fail {
+    Fail::Fatal(anyhow!("interrupted"))
 }
 
 impl Model {
     pub fn new(cfg: ModelConfig) -> Result<Self> {
-        Ok(Self { cfg })
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .context("building http client")?;
+        Ok(Self { cfg, http })
     }
 
     /// Streams text deltas to `on_delta`, returns the full text.
     /// Returns Err("interrupted") promptly when `cancel` fires.
     pub async fn complete(
         &self,
-        _system: &str,
-        _messages: &[Message],
-        _on_delta: &mut (dyn FnMut(&str) + Send),
-        _cancel: &CancellationToken,
+        system: &str,
+        messages: &[Message],
+        on_delta: &mut (dyn FnMut(&str) + Send),
+        cancel: &CancellationToken,
     ) -> Result<String> {
-        todo!("model backends")
+        if cancel.is_cancelled() {
+            bail!("interrupted");
+        }
+        if self.cfg.provider == Provider::ClaudeCli {
+            return self.complete_cli(system, messages, on_delta, cancel).await;
+        }
+        let mut attempt = 0;
+        loop {
+            match self.attempt_http(system, messages, on_delta, cancel).await {
+                Ok(t) => return Ok(t),
+                Err(Fail::Fatal(e)) => return Err(e),
+                Err(Fail::Retry(e)) if attempt >= MAX_RETRIES => return Err(e),
+                Err(Fail::Retry(_)) => {
+                    let wait = Duration::from_millis(500 << attempt);
+                    attempt += 1;
+                    tokio::select! {
+                        _ = cancel.cancelled() => bail!("interrupted"),
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    async fn attempt_http(
+        &self,
+        system: &str,
+        messages: &[Message],
+        on_delta: &mut (dyn FnMut(&str) + Send),
+        cancel: &CancellationToken,
+    ) -> Result<String, Fail> {
+        let c = &self.cfg;
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let (url, body, parse, req) = match c.provider {
+            Provider::Anthropic => {
+                let base = c.base_url.clone().or_else(|| env("ANTHROPIC_BASE_URL"));
+                let url = anthropic_url(base.as_deref());
+                let mut req = self
+                    .http
+                    .post(&url)
+                    .header("anthropic-version", "2023-06-01");
+                let key = match &c.api_key_env {
+                    Some(k) => env(k).map(|v| ("x-api-key", v)),
+                    None => env("ANTHROPIC_API_KEY").map(|v| ("x-api-key", v)).or_else(|| {
+                        env("ANTHROPIC_AUTH_TOKEN").map(|v| ("authorization", format!("Bearer {v}")))
+                    }),
+                };
+                if let Some((h, v)) = key {
+                    req = req.header(h, v);
+                }
+                let body = anthropic_body(&c.model, c.max_tokens, system, messages);
+                (url, body, parse_anthropic as fn(&str) -> Result<Ev>, req)
+            }
+            Provider::OpenAi => {
+                let url = openai_url(c.base_url.as_deref());
+                let mut req = self.http.post(&url);
+                let key = match &c.api_key_env {
+                    Some(k) => env(k),
+                    None => env("OPENAI_API_KEY"),
+                };
+                if let Some(v) = key {
+                    req = req.bearer_auth(v);
+                }
+                let body = openai_body(&c.model, c.max_tokens, system, messages);
+                (url, body, parse_openai as fn(&str) -> Result<Ev>, req)
+            }
+            Provider::ClaudeCli => unreachable!(),
+        };
+        let send = req.header("content-type", "application/json").body(body.to_string()).send();
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(interrupted()),
+            r = send => r.map_err(|e| Fail::Retry(anyhow!("request to {url} failed: {e}")))?,
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            let e = anyhow!("{url}: HTTP {status}: {}", truncate(&text, ERR_BODY_MAX));
+            return Err(if status.as_u16() == 429 || status.is_server_error() {
+                Fail::Retry(e)
+            } else {
+                Fail::Fatal(e)
+            });
+        }
+        read_sse(resp, parse, on_delta, cancel).await
+    }
+
+    async fn complete_cli(
+        &self,
+        system: &str,
+        messages: &[Message],
+        on_delta: &mut (dyn FnMut(&str) + Send),
+        cancel: &CancellationToken,
+    ) -> Result<String> {
+        let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
+        cmd.args(cli_args(system, &self.cfg.model))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("spawning `{}`", self.cfg.claude_bin))?;
+        let pid = child.id();
+        let kill_group = || {
+            if let Some(pid) = pid {
+                // SAFETY: plain syscall on the process group we created with
+                // process_group(0); pid is our child's, no memory is touched.
+                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            }
+        };
+
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let input = cli_transcript(messages);
+        tokio::spawn(async move {
+            let _ = stdin.write_all(input.as_bytes()).await;
+        });
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let err_task = tokio::spawn(async move {
+            let mut s = String::new();
+            let _ = stderr.read_to_string(&mut s).await;
+            s
+        });
+        let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+
+        let mut text = String::new();
+        let mut result: Option<(String, bool)> = None;
+        loop {
+            let line = tokio::select! {
+                _ = cancel.cancelled() => {
+                    kill_group();
+                    let _ = child.wait().await;
+                    bail!("interrupted");
+                }
+                l = lines.next_line() => l.context("reading claude output")?,
+            };
+            let Some(line) = line else { break };
+            match parse_cli_line(&line) {
+                CliEv::Delta(d) => {
+                    on_delta(&d);
+                    text.push_str(&d);
+                }
+                CliEv::Result { text: t, is_error } => result = Some((t, is_error)),
+                CliEv::Skip => {}
+            }
+        }
+        let status = tokio::select! {
+            _ = cancel.cancelled() => {
+                kill_group();
+                let _ = child.wait().await;
+                bail!("interrupted");
+            }
+            s = child.wait() => s.context("waiting for claude")?,
+        };
+        let stderr = err_task.await.unwrap_or_default();
+        let stderr = truncate(stderr.trim(), ERR_BODY_MAX);
+        match result {
+            Some((t, true)) => bail!("claude error: {}{}", t, if stderr.is_empty() { String::new() } else { format!(" ({stderr})") }),
+            _ if !status.success() => bail!("claude exited with {status}: {stderr}"),
+            Some((t, false)) if text.is_empty() => {
+                on_delta(&t);
+                Ok(t)
+            }
+            _ if text.is_empty() => bail!("claude produced no output: {stderr}"),
+            _ => Ok(text),
+        }
+    }
+}
+
+// ---- SSE transport ----
+
+async fn read_sse(
+    resp: reqwest::Response,
+    parse: fn(&str) -> Result<Ev>,
+    on_delta: &mut (dyn FnMut(&str) + Send),
+    cancel: &CancellationToken,
+) -> Result<String, Fail> {
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut text = String::new();
+    let mut done = false;
+    let fail = |e: anyhow::Error, text: &str| {
+        if text.is_empty() && retryable_msg(&e.to_string()) { Fail::Retry(e) } else { Fail::Fatal(e) }
+    };
+    'outer: loop {
+        let chunk = tokio::select! {
+            _ = cancel.cancelled() => return Err(interrupted()),
+            c = stream.next() => c,
+        };
+        let eof = match chunk {
+            Some(Ok(b)) => {
+                buf.extend_from_slice(&b);
+                false
+            }
+            Some(Err(e)) => return Err(fail(anyhow!("stream error: {e}"), &text)),
+            None => {
+                if !buf.is_empty() {
+                    buf.push(b'\n'); // flush an unterminated last line
+                }
+                true
+            }
+        };
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let raw: Vec<u8> = buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&raw);
+            let Some(data) = sse_data(line.trim_end_matches(['\n', '\r'])) else { continue };
+            match parse(data).map_err(|e| fail(e, &text))? {
+                Ev::Delta(d) => {
+                    on_delta(&d);
+                    text.push_str(&d);
+                }
+                Ev::Done => {
+                    done = true;
+                    break 'outer;
+                }
+                Ev::Skip => {}
+            }
+        }
+        if eof {
+            break;
+        }
+    }
+    if !done && text.is_empty() {
+        return Err(Fail::Retry(anyhow!("stream ended without any content")));
+    }
+    Ok(text)
+}
+
+fn retryable_msg(m: &str) -> bool {
+    m.starts_with("stream error")
+        || ["overloaded_error", "api_error", "rate_limit_error"].iter().any(|k| m.starts_with(k))
+}
+
+/// The payload of an SSE `data:` line, if it is one.
+fn sse_data(line: &str) -> Option<&str> {
+    line.strip_prefix("data:").map(str::trim_start)
+}
+
+// ---- pure builders / parsers ----
+
+fn join_url(base: &str, default: &str, path: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    let b = if b.is_empty() { default } else { b };
+    match path.strip_prefix("/v1") {
+        Some(rest) if b.ends_with("/v1") => format!("{b}{rest}"),
+        _ => format!("{b}{path}"),
+    }
+}
+
+fn anthropic_url(base: Option<&str>) -> String {
+    join_url(base.unwrap_or(""), "https://api.anthropic.com", "/v1/messages")
+}
+
+fn openai_url(base: Option<&str>) -> String {
+    join_url(base.unwrap_or(""), "https://api.openai.com", "/v1/chat/completions")
+}
+
+fn role_str(r: Role) -> &'static str {
+    match r {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+fn anthropic_body(model: &str, max_tokens: u32, system: &str, messages: &[Message]) -> Value {
+    let cache = json!({"type": "ephemeral"});
+    let last_user = messages.iter().rposition(|m| m.role == Role::User);
+    let msgs: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let mut block = json!({"type": "text", "text": m.content});
+            if Some(i) == last_user {
+                block["cache_control"] = cache.clone();
+            }
+            json!({"role": role_str(m.role), "content": [block]})
+        })
+        .collect();
+    json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": [{"type": "text", "text": system, "cache_control": cache}],
+        "messages": msgs,
+        "stream": true,
+    })
+}
+
+fn openai_body(model: &str, max_tokens: u32, system: &str, messages: &[Message]) -> Value {
+    let mut msgs = vec![json!({"role": "system", "content": system})];
+    msgs.extend(messages.iter().map(|m| json!({"role": role_str(m.role), "content": m.content})));
+    json!({"model": model, "max_tokens": max_tokens, "messages": msgs, "stream": true})
+}
+
+fn parse_anthropic(data: &str) -> Result<Ev> {
+    let v: Value = serde_json::from_str(data).context("bad anthropic event")?;
+    Ok(match v["type"].as_str() {
+        Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
+            Ev::Delta(v["delta"]["text"].as_str().unwrap_or_default().to_string())
+        }
+        Some("message_stop") => Ev::Done,
+        Some("error") => bail!(
+            "{}: {}",
+            v["error"]["type"].as_str().unwrap_or("error"),
+            v["error"]["message"].as_str().unwrap_or(data)
+        ),
+        _ => Ev::Skip,
+    })
+}
+
+fn parse_openai(data: &str) -> Result<Ev> {
+    if data.trim() == "[DONE]" {
+        return Ok(Ev::Done);
+    }
+    let v: Value = serde_json::from_str(data).context("bad openai chunk")?;
+    if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+        bail!("{}", e["message"].as_str().map(str::to_string).unwrap_or_else(|| e.to_string()));
+    }
+    Ok(match v["choices"][0]["delta"]["content"].as_str() {
+        Some(s) if !s.is_empty() => Ev::Delta(s.to_string()),
+        _ => Ev::Skip,
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum CliEv {
+    Delta(String),
+    Result { text: String, is_error: bool },
+    Skip,
+}
+
+fn parse_cli_line(line: &str) -> CliEv {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return CliEv::Skip };
+    match v["type"].as_str() {
+        Some("stream_event") => {
+            let e = &v["event"];
+            if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
+                CliEv::Delta(e["delta"]["text"].as_str().unwrap_or_default().to_string())
+            } else {
+                CliEv::Skip
+            }
+        }
+        Some("result") => CliEv::Result {
+            text: v["result"].as_str().unwrap_or_default().to_string(),
+            is_error: v["is_error"].as_bool().unwrap_or(false),
+        },
+        _ => CliEv::Skip,
+    }
+}
+
+fn cli_args(system: &str, model: &str) -> Vec<String> {
+    [
+        "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--input-format", "text", "--tools", "", "--system-prompt", system, "--model", model,
+        "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
+        "--setting-sources", "",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+fn cli_transcript(messages: &[Message]) -> String {
+    let mut s = String::new();
+    for m in messages {
+        let tag = role_str(m.role);
+        s.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", m.content));
+    }
+    s.push_str("Reply as the assistant to the last user turn above. Output only your reply, without <assistant> tags.\n");
+    s
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... [truncated]", &s[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn urls() {
+        assert_eq!(anthropic_url(None), "https://api.anthropic.com/v1/messages");
+        assert_eq!(anthropic_url(Some("http://h:1/")), "http://h:1/v1/messages");
+        assert_eq!(anthropic_url(Some("http://h/v1")), "http://h/v1/messages");
+        assert_eq!(openai_url(None), "https://api.openai.com/v1/chat/completions");
+        assert_eq!(openai_url(Some("http://h:1")), "http://h:1/v1/chat/completions");
+        assert_eq!(openai_url(Some("https://x/api/v1/")), "https://x/api/v1/chat/completions");
+    }
+
+    #[test]
+    fn sse_lines() {
+        assert_eq!(sse_data("data: {\"a\":1}"), Some("{\"a\":1}"));
+        assert_eq!(sse_data("data:x"), Some("x"));
+        assert_eq!(sse_data("event: ping"), None);
+        assert_eq!(sse_data(""), None);
+    }
+
+    #[test]
+    fn anthropic_events() {
+        let d = r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
+        assert_eq!(parse_anthropic(d).unwrap(), Ev::Delta("hi".into()));
+        let d = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"x"}}"#;
+        assert_eq!(parse_anthropic(d).unwrap(), Ev::Skip);
+        assert_eq!(parse_anthropic(r#"{"type":"ping"}"#).unwrap(), Ev::Skip);
+        assert_eq!(parse_anthropic(r#"{"type":"message_stop"}"#).unwrap(), Ev::Done);
+        let e = parse_anthropic(r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "overloaded_error: Overloaded");
+        assert!(retryable_msg(&e));
+        assert!(parse_anthropic("nope").is_err());
+    }
+
+    #[test]
+    fn openai_chunks() {
+        let d = r#"{"choices":[{"delta":{"content":"yo"}}]}"#;
+        assert_eq!(parse_openai(d).unwrap(), Ev::Delta("yo".into()));
+        assert_eq!(parse_openai(r#"{"choices":[{"delta":{"role":"assistant"}}]}"#).unwrap(), Ev::Skip);
+        assert_eq!(parse_openai(r#"{"choices":[]}"#).unwrap(), Ev::Skip);
+        assert_eq!(parse_openai("[DONE]").unwrap(), Ev::Done);
+        assert!(parse_openai(r#"{"error":{"message":"bad"}}"#).is_err());
+    }
+
+    #[test]
+    fn cli_lines() {
+        let d = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}}"#;
+        assert_eq!(parse_cli_line(d), CliEv::Delta("a".into()));
+        assert_eq!(parse_cli_line(r#"{"type":"system","subtype":"init"}"#), CliEv::Skip);
+        assert_eq!(parse_cli_line("garbage"), CliEv::Skip);
+        assert_eq!(
+            parse_cli_line(r#"{"type":"result","is_error":false,"result":"done"}"#),
+            CliEv::Result { text: "done".into(), is_error: false }
+        );
+        assert_eq!(
+            parse_cli_line(r#"{"type":"result","is_error":true,"result":"x"}"#),
+            CliEv::Result { text: "x".into(), is_error: true }
+        );
+    }
+
+    #[test]
+    fn bodies() {
+        let msgs = vec![Message::user("a"), Message::assistant("b"), Message::user("c")];
+        let b = anthropic_body("m", 10, "sys", &msgs);
+        assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(b["messages"][0]["content"][0].get("cache_control").is_none());
+        assert_eq!(b["messages"][2]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(b["stream"], true);
+        let o = openai_body("m", 10, "sys", &msgs);
+        assert_eq!(o["messages"][0]["role"], "system");
+        assert_eq!(o["messages"][3]["content"], "c");
+        let t = cli_transcript(&msgs);
+        assert!(t.starts_with("<user>\na\n</user>"));
+        assert!(t.contains("<assistant>\nb\n</assistant>"));
+    }
+
+    /// Serve one HTTP response with `body` (close-delimited) and return the base URL.
+    async fn serve(status: &'static str, body: &'static str) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = l.accept().await else { return };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut tmp).await.unwrap_or(0);
+                    buf.extend_from_slice(&tmp[..n]);
+                    let txt = String::from_utf8_lossy(&buf).to_string();
+                    if let Some(h) = txt.find("\r\n\r\n") {
+                        let cl = txt[..h]
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        if buf.len() >= h + 4 + cl {
+                            break;
+                        }
+                    }
+                    if n == 0 {
+                        break;
+                    }
+                }
+                let head = format!("HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n");
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(body.as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn cfg(p: Provider, base: String) -> ModelConfig {
+        ModelConfig {
+            provider: p,
+            model: "m".into(),
+            base_url: Some(base),
+            api_key_env: Some("SLOP_TEST_NO_SUCH_KEY".into()),
+            max_tokens: 100,
+            claude_bin: "claude".into(),
+        }
+    }
+
+    async fn run(m: &Model) -> (Result<String>, Vec<String>) {
+        let mut got = Vec::new();
+        let mut f = |s: &str| got.push(s.to_string());
+        let r = m.complete("sys", &[Message::user("hi")], &mut f, &CancellationToken::new()).await;
+        (r, got)
+    }
+
+    #[tokio::test]
+    async fn anthropic_end_to_end() {
+        let body = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n\
+event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n\
+data: {\"type\":\"ping\"}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}\n\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let base = serve("200 OK", body).await;
+        let m = Model::new(cfg(Provider::Anthropic, base)).unwrap();
+        let (r, got) = run(&m).await;
+        assert_eq!(r.unwrap(), "Hello");
+        assert_eq!(got, ["Hel", "lo"]);
+    }
+
+    #[tokio::test]
+    async fn openai_end_to_end() {
+        let body = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"B\"}}]}\n\n\
+data: [DONE]\n\n";
+        let base = serve("200 OK", body).await;
+        let m = Model::new(cfg(Provider::OpenAi, base)).unwrap();
+        let (r, got) = run(&m).await;
+        assert_eq!(r.unwrap(), "AB");
+        assert_eq!(got, ["A", "B"]);
+    }
+
+    #[tokio::test]
+    async fn http_error_is_reported() {
+        let base = serve("400 Bad Request", "{\"error\":\"nope\"}").await;
+        let m = Model::new(cfg(Provider::OpenAi, base)).unwrap();
+        let (r, _) = run(&m).await;
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("400") && e.contains("nope"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn cancel_is_prompt() {
+        let m = Model::new(cfg(Provider::OpenAi, "http://127.0.0.1:9".into())).unwrap();
+        let c = CancellationToken::new();
+        c.cancel();
+        let e = m.complete("s", &[Message::user("x")], &mut |_| {}, &c).await.unwrap_err();
+        assert_eq!(e.to_string(), "interrupted");
+    }
+
+    #[tokio::test]
+    async fn claude_cli_fake_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ncat >/dev/null\n\
+echo '{\"type\":\"system\"}'\n\
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"o\"}}}'\n\
+echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"k\"}}}'\n\
+echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\"}'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = cfg(Provider::ClaudeCli, String::new());
+        c.claude_bin = bin.to_string_lossy().into();
+        let m = Model::new(c).unwrap();
+        let (r, got) = run(&m).await;
+        assert_eq!(r.unwrap(), "ok");
+        assert_eq!(got, ["o", "k"]);
     }
 }
