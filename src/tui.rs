@@ -341,7 +341,18 @@ impl App {
                 }
                 _ => self.blocks.push(Block::Assistant { text, done: true }),
             },
-            Event::CommandStart { command } => self.blocks.push(Block::Cmd(command)),
+            Event::CommandStart { command } => {
+                // The reply above already shows its command; show it again only
+                // when a hook changed what runs.
+                let reply = self.blocks.iter().rev().find_map(|b| match b {
+                    Block::Assistant { text, .. } => Some(text),
+                    _ => None,
+                });
+                let shown = reply.and_then(|t| crate::agent::parse_bash_blocks(t).into_iter().next());
+                if shown.as_ref() != Some(&command) {
+                    self.blocks.push(Block::Cmd(command));
+                }
+            }
             Event::CommandDone { output, exit_code, truncated, .. } => {
                 self.blocks.push(Block::Out { output, code: exit_code, truncated })
             }
@@ -1112,7 +1123,6 @@ mod tests {
             "› hello there",
             "I will list.",
             "```bash",
-            "$ ls",
             "line12",
             "… 8 more lines",
             "[exit 2]",
@@ -1125,9 +1135,20 @@ mod tests {
             assert!(s.contains(needle), "missing {needle:?} in\n{s}");
         }
         assert!(!s.contains("line13"));
+        assert!(!s.contains("$ ls"), "the command shows once:\n{s}");
         assert!(!app.busy);
         app.on_event(Event::Cleared);
         assert!(!draw(&mut app, 80, 20).contains("line1"));
+    }
+
+    #[test]
+    fn command_rewritten_by_a_hook_is_shown() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        app.on_event(Event::AssistantDone { text: "```bash\nls\n```".into() });
+        app.on_event(Event::CommandStart { command: "ls -l".into() });
+        let s = draw(&mut app, 80, 20);
+        assert!(s.contains("$ ls -l"), "{s}");
     }
 
     #[test]
