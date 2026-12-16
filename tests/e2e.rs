@@ -208,3 +208,21 @@ fn tool_call_xml_gets_format_feedback_not_a_final_answer() {
     assert!(model.last_user(1).contains("not supported"), "{}", model.last_user(1));
     assert!(model.last_user(2).contains("recovered"));
 }
+
+#[test]
+fn agent_edits_with_slop_edit_without_slop_on_path() {
+    let env = Env::new();
+    env.write("project/app.py", "def f():\n    return 1\n\n\ndef g():\n    return 2\n");
+    let model = FakeModel::start(&[
+        "```bash\nslop edit app.py <<'EOF'\n<<<<<<< SEARCH\n    return 2\n=======\n    return 20\n>>>>>>> REPLACE\nEOF\n```",
+        "```bash\nslop edit app.py <<'EOF'\n<<<<<<< SEARCH\nnot there\n=======\nx\n>>>>>>> REPLACE\nEOF\n```",
+        "done",
+    ]);
+    let (_, stderr, ok) = run(&env, &model, "edit");
+    assert!(ok, "{stderr}");
+    assert_eq!(std::fs::read_to_string(env.project().join("app.py")).unwrap(), "def f():\n    return 1\n\n\ndef g():\n    return 20\n");
+    let obs = model.last_user(1);
+    assert!(obs.contains("<returncode>0</returncode>") && obs.contains("    6      return 20"), "{obs}");
+    let obs = model.last_user(2);
+    assert!(obs.contains("<returncode>1</returncode>") && obs.contains("not found"), "{obs}");
+}

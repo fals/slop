@@ -461,6 +461,11 @@ impl Session {
         if !sock.is_empty() {
             env.push(("SLOP_SOCKET".to_string(), sock));
         }
+        // `slop edit` and `slop -p` must work even when slop is not installed on PATH.
+        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            let path = std::env::var("PATH").unwrap_or_default();
+            env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
+        }
         env
     }
 
@@ -595,12 +600,18 @@ There is no tool-calling API: never write tool-call XML such as <invoke>.\n\
 shell state. Chain with `&&` or use absolute paths.\n\
 - Commands must be non-interactive. Never start vim, less, top, or anything that waits for input. Look at \
 files with `sed -n 'A,Bp'`, `head`, `tail`, `grep -n`, `cat`. Long output is truncated: narrow it down.\n\
-- Edit files with heredocs (`cat > file <<'EOF'`), `sed -i`, `python3`, or `patch`. Re-read the changed region \
-afterwards to check the edit.\n\
+- Work in few, larger steps. When a change needs several edits or touches several files, write ONE \
+`python3 - <<'EOF'` script that applies all of them and then runs the check (tests, the program), printing only \
+what you need to see. Edit by exact replacement: `s = p.read_text(); assert s.count(old) == 1, old; \
+p.write_text(s.replace(old, new))`. Never rewrite an existing file to change part of it. Create new files with \
+`cat > file <<'EOF'`.\n\
+- Save steps: put independent commands in one block (e.g. `cat a.py b.py; ls tests`).\n\
+- Be terse: outside the bash block write at most one short sentence. Do not narrate, restate output, or explain \
+code you are about to write.\n\
 - Verify your work: run the tests, build, or the program itself before claiming success.\n\
 - Explore before changing: use `ls`, `grep -rn`, `git status`, `git diff`.\n\
 - When you are finished, or need to ask the user something, reply WITHOUT a bash block. That reply goes to \
-the user, so make it a concise summary of what you did and found.\n\
+the user: 1-3 sentences on what changed and how you verified it, no lists unless asked.\n\
 \n\
 # Sub-agents and control\n\
 - `slop -p \"<task>\"` runs a nested agent on a task and prints its final answer on stdout. Use it for \

@@ -1,5 +1,6 @@
 mod agent;
 mod config;
+mod edit;
 mod hooks;
 mod model;
 mod skills;
@@ -19,6 +20,7 @@ usage:
   slop [options]              interactive TUI
   slop [options] -p <prompt>  headless: run one task, print the final answer
   echo task | slop [options]  headless, prompt from stdin
+  slop edit FILE              apply SEARCH/REPLACE blocks from stdin to FILE
   slop ctl list               list live sessions
   slop ctl <id|socket> status|interrupt|subscribe|inject <text>
 
@@ -110,6 +112,9 @@ async fn run() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "ctl") {
         return socket::ctl(&argv[1..]).await;
+    }
+    if argv.first().is_some_and(|a| a == "edit") {
+        return edit::run(&argv[1..]);
     }
     let mut a = parse(&argv)?;
     let mut cfg = config::Config::load(std::env::current_dir()?)?;
