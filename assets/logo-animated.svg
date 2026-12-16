@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="slop">
+  <title>slop</title>
+  <defs>
+    <clipPath id="screen"><path d="M46 120h420v266a32 32 0 0 1-32 32H78a32 32 0 0 1-32-32z"/></clipPath>
+  </defs>
+  <!-- terminal window -->
+  <rect x="40" y="48" width="432" height="376" rx="44" fill="#151a21" stroke="#6b7585" stroke-width="12"/>
+  <path d="M40 120V92a44 44 0 0 1 44-44h344a44 44 0 0 1 44 44v28z" fill="#6b7585"/>
+  <g fill="#f4ecd8"><circle cx="92" cy="84" r="13"/><circle cx="134" cy="84" r="13"/><circle cx="176" cy="84" r="13"/></g>
+  <!-- prompt -->
+  <path d="M80 153l26 21-26 21" fill="none" stroke="#f4ecd8" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- the slop: tokens slide down the slope into the goo.
+       Without SMIL the static transforms below give the still frame of logo.svg. -->
+  <g clip-path="url(#screen)">
+    <g transform="translate(40 262) rotate(16)" fill="none" stroke="#6b7585" stroke-width="9" stroke-linecap="round">
+      <g transform="translate(60 0)">
+        <animateTransform attributeName="transform" type="translate" dur="6s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="-170 0;330 0;392 24;430 120"/>
+        <g>
+          <animateTransform attributeName="transform" type="rotate" dur="6s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="0;0;14;26"/>
+          <path d="M-38-36h22M-54-12h38"/>
+          <rect y="-50" width="118" height="58" rx="29" fill="#ffa62b" stroke="none"/>
+        </g>
+      </g>
+      <g transform="translate(214 0)">
+        <animateTransform attributeName="transform" type="translate" dur="6s" begin="-4s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="-170 0;330 0;392 24;430 120"/>
+        <g>
+          <animateTransform attributeName="transform" type="rotate" dur="6s" begin="-4s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="0;0;14;26"/>
+          <path d="M-26-30h14"/>
+          <rect y="-50" width="78" height="58" rx="29" fill="#f4ecd8" stroke="none"/>
+        </g>
+      </g>
+      <g transform="translate(332 8)">
+        <animateTransform attributeName="transform" type="translate" dur="6s" begin="-2s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="-170 0;330 0;392 24;430 120"/>
+        <g transform="rotate(10)">
+          <animateTransform attributeName="transform" type="rotate" dur="6s" begin="-2s" repeatCount="indefinite" keyTimes="0;.74;.87;1" values="0;0;14;26"/>
+          <rect y="-50" width="112" height="58" rx="29" fill="#ffa62b" stroke="none"/>
+        </g>
+      </g>
+      <path d="M-40 2c40-10 70 6 110 2s70-8 110-2 64 6 96 0 44-2 62 6 60 14 150-12v420h-528z" fill="#b4e33d" stroke="none"/>
+    </g>
+    <circle cx="420" cy="316" r="9" fill="#b4e33d">
+      <animate attributeName="cy" dur="2s" repeatCount="indefinite" keyTimes="0;.25;.5;1" values="394;316;394;394" calcMode="spline" keySplines=".2 .6 .4 1;.6 0 .8 .4;0 0 1 1"/>
+    </circle>
+  </g>
+  <!-- slop leaking out of the window -->
+  <path d="M302 418h118v12h-4q-10 0-10 10v6a14 14 0 0 1-28 0v-6q0-10-8-10t-8 10v30a20 20 0 0 1-40 0v-30q0-10-10-10h-10z" fill="#b4e33d">
+    <animate attributeName="d" dur="6s" repeatCount="indefinite" keyTimes="0;.5;1" calcMode="spline" keySplines=".4 0 .6 1;.4 0 .6 1" values="M302 418h118v12h-4q-10 0-10 10v6a14 14 0 0 1-28 0v-6q0-10-8-10t-8 10v30a20 20 0 0 1-40 0v-30q0-10-10-10h-10z;M302 418h118v12h-4q-10 0-10 10v12a14 14 0 0 1-28 0v-12q0-10-8-10t-8 10v20a20 20 0 0 1-40 0v-20q0-10-10-10h-10z;M302 418h118v12h-4q-10 0-10 10v6a14 14 0 0 1-28 0v-6q0-10-8-10t-8 10v30a20 20 0 0 1-40 0v-30q0-10-10-10h-10z"/>
+  </path>
+</svg>

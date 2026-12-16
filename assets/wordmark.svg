@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 340" role="img" aria-label="slop">
+  <title>slop</title>
+  <defs>
+    <clipPath id="screen"><path d="M46 120h420v266a32 32 0 0 1-32 32H78a32 32 0 0 1-32-32z"/></clipPath>
+  </defs>
+  <!-- icon (same drawing as logo.svg) -->
+  <g transform="translate(4 6) scale(.66)">
+    <rect x="40" y="48" width="432" height="376" rx="44" fill="#151a21" stroke="#6b7585" stroke-width="12"/>
+    <path d="M40 120V92a44 44 0 0 1 44-44h344a44 44 0 0 1 44 44v28z" fill="#6b7585"/>
+    <g fill="#f4ecd8"><circle cx="92" cy="84" r="13"/><circle cx="134" cy="84" r="13"/><circle cx="176" cy="84" r="13"/></g>
+    <path d="M80 153l26 21-26 21" fill="none" stroke="#f4ecd8" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <g clip-path="url(#screen)">
+      <g transform="translate(40 262) rotate(16)">
+        <path d="M22-36h22M6-12h38M188-30h14" fill="none" stroke="#6b7585" stroke-width="9" stroke-linecap="round"/>
+        <rect x="60" y="-50" width="118" height="58" rx="29" fill="#ffa62b"/>
+        <rect x="214" y="-50" width="78" height="58" rx="29" fill="#f4ecd8"/>
+        <rect x="330" y="-36" width="112" height="58" rx="29" fill="#ffa62b" transform="rotate(10 330 0)"/>
+        <path d="M-40 2c40-10 70 6 110 2s70-8 110-2 64 6 96 0 44-2 62 6 60 14 150-12v420h-528z" fill="#b4e33d"/>
+      </g>
+      <circle cx="420" cy="316" r="9" fill="#b4e33d"/>
+    </g>
+    <path d="M302 418h118v12h-4q-10 0-10 10v6a14 14 0 0 1-28 0v-6q0-10-8-10t-8 10v30a20 20 0 0 1-40 0v-30q0-10-10-10h-10z" fill="#b4e33d"/>
+  </g>
+  <!-- "slop", monospace letters drawn as strokes: 100-unit x-height, 112-unit advance -->
+  <g transform="translate(404 110) scale(1.05)" fill="none" stroke="#6b7585" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M70 20C60 6 48 0 36 0 18 0 6 10 6 26c0 17 14 21 30 24s34 7 34 24c0 16-14 26-32 26-14 0-26-6-34-18"/>
+    <path d="M130-50h24v124q0 26 26 26h8"/>
+    <rect x="230" y="0" width="68" height="100" rx="34"/>
+    <path d="M342 0v150M342 36q0-36 34-36t34 36v28q0 36-34 36t-34-36"/>
+  </g>
+  <!-- cursor -->
+  <rect x="862" y="98" width="56" height="128" rx="10" fill="#ffa62b"/>
+</svg>
