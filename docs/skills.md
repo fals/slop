@@ -40,7 +40,7 @@ roots override earlier ones with the same name:
 
 ## What goes into the prompt
 
-For each skill, only the name, the first 300 characters of the description and the
+For each skill, only the name, the first 500 characters of the description and the
 path of its `SKILL.md` go into the system prompt. This is called progressive
 disclosure:
 

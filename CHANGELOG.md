@@ -2,6 +2,14 @@
 
 Notable changes to slop, newest release first.
 
+## Unreleased
+
+- The system prompt states the command timeout and the output limit, and project
+  instructions or a skill can ask for a tool's output to be read whole.
+- Interactive sessions are told to run longer sub-agents in the background. The
+  answer arrives as a labelled message, so you can keep typing meanwhile.
+- Skill descriptions in the prompt are cut at 500 characters, not 300.
+
 ## v0.1.0
 
 First release.

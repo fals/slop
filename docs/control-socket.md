@@ -102,6 +102,17 @@ slop ctl 6760a1c0beef subscribe       # watch the sub-agent
 slop ctl 6760a1c0beef interrupt
 ```
 
+A command blocks the parent's turn until it ends. In the TUI, the agent is told to run
+longer sub-agents in the background and have the answer injected into its own session:
+
+```bash
+(echo '[sub-agent result: parser]'; slop -p "review src/parse.rs" 2>&1) |
+  slop ctl "$SLOP_SOCKET" inject - >/dev/null 2>&1 &
+```
+
+The turn ends at once, so you can keep typing, and the answer arrives as a labelled
+message. A headless parent exits when its turn ends, so it is not offered this.
+
 ## Protocol
 
 The protocol is newline-delimited JSON. Send one request object per line. Each

@@ -598,6 +598,13 @@ fn git_branch(cwd: &Path) -> Option<String> {
     (o.status.success() && !s.is_empty()).then_some(s)
 }
 
+/// Interactive sessions only: a headless parent exits when its turn ends, so a
+/// result injected later would be lost.
+const BACKGROUND_AGENT: &str = "- A sub-agent that may take more than a few seconds runs in the background, so the \
+user is not blocked: `(echo '[sub-agent result: <label>]'; slop -p \"<task>\" 2>&1) | slop ctl \"$SLOP_SOCKET\" \
+inject - >/dev/null 2>&1 &`. Then end your turn, do not wait or poll: its answer arrives as a message that starts \
+with that label. It comes from the sub-agent, not from the user.\n";
+
 /// Build the system prompt. `skills_section` comes from `skills::prompt_section`.
 pub fn build_system(cfg: &Config, skills_section: &str) -> String {
     let cwd = cfg.cwd.display();
@@ -612,7 +619,10 @@ There is no tool-calling API: never write tool-call XML such as <invoke>.\n\
 - Each command runs in a fresh `bash -c` in {cwd}. Nothing persists between commands: no `cd`, exports or \
 shell state. Chain with `&&` or use absolute paths.\n\
 - Commands must be non-interactive. Never start vim, less, top, or anything that waits for input. Look at \
-files with `sed -n 'A,Bp'`, `head`, `tail`, `grep -n`, `cat`. Long output is truncated: narrow it down.\n\
+files with `sed -n 'A,Bp'`, `head`, `tail`, `grep -n`, `cat`. Output over {} characters loses its middle: narrow it down, unless \
+project instructions or a skill say to read a tool's output whole.\n\
+- A command is killed after {} s. If a tool has its own wait limit, set it below that; run longer work in the \
+background with output to a file.\n\
 - Work in few, larger steps. When a change needs several edits or touches several files, write ONE \
 `python3 - <<'EOF'` script that applies all of them and then runs the check (tests, the program), printing only \
 what you need to see. Edit by exact replacement: `s = p.read_text(); assert s.count(old) == 1, old; \
@@ -629,7 +639,7 @@ the user: 1-3 sentences on what changed and how you verified it, no lists unless
 # Sub-agents and control\n\
 - `slop -p \"<task>\"` runs a nested agent on a task and prints its final answer on stdout. Use it for \
 independent subtasks.\n\
-- Every session has a control socket (see $SLOP_SOCKET); `slop ctl list` shows live sessions and \
+{}- Every session has a control socket (see $SLOP_SOCKET); `slop ctl list` shows live sessions and \
 `slop ctl <id|socket> status|interrupt|subscribe|inject <text>` drives one.\n\
 \n\
 # Environment\n\
@@ -637,6 +647,9 @@ independent subtasks.\n\
 - project dir: {}\n\
 - os: {}\n\
 - date: {}\n",
+        cfg.output_limit,
+        cfg.command_timeout_secs,
+        if cfg.headless { "" } else { BACKGROUND_AGENT },
         cfg.project_dir.display(),
         std::env::consts::OS,
         civil_date(
@@ -1092,12 +1105,13 @@ mod tests {
                 claude_bin: "claude".into(),
             },
             max_steps: 1,
-            command_timeout_secs: 1,
-            output_limit: 1,
+            command_timeout_secs: 77,
+            output_limit: 4321,
             compact_at_chars: 1,
             cwd: dir.path().to_path_buf(),
             project_dir: dir.path().to_path_buf(),
             bare: false,
+            headless: false,
         };
         let s = build_system(&cfg, "SKILLS-SECTION");
         assert!(s.contains("ALWAYS-USE-TABS-MARKER"));
@@ -1106,5 +1120,11 @@ mod tests {
         assert!(s.contains(&dir.path().display().to_string()));
         cfg.cwd = dir.path().join("nope");
         assert!(build_system(&cfg, "").contains("slop"));
+        assert!(s.contains("killed after 77 s"));
+        assert!(s.contains("Output over 4321 characters"));
+        // a headless parent exits with its turn: an injected result would be lost
+        assert!(s.contains("[sub-agent result: <label>]"));
+        cfg.headless = true;
+        assert!(!build_system(&cfg, "").contains("[sub-agent result"));
     }
 }

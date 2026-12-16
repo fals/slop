@@ -18,6 +18,9 @@ Requests:
 Env exported to every bash command: `SLOP_SESSION_ID`, `SLOP_SOCKET`.
 Nested agents: the model runs `slop -p "task"` from bash. The child sees
 `SLOP_SOCKET` as its parent, registers itself, and streams its final answer to stdout.
+An interactive parent runs longer sub-agents in the background and has the answer
+injected into itself, labelled `[sub-agent result: ...]`, so its turn can end. The
+prompt does not offer this to a headless parent, which exits with its turn.
 Resuming a session emits `resumed` (the earlier transcript) after `session_started`.
 `slop ctl <socket|id> <op> [text]` (and `raw <json>`) is the CLI client so humans and agents can drive any
 session (`slop ctl list` lists live sockets).
