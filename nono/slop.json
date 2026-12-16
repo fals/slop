@@ -1,0 +1,14 @@
+{
+  "meta": {
+    "name": "slop",
+    "version": "0.1.0",
+    "description": "slop with an API provider (anthropic, openai): read-write project, no credentials or shell history, network through nono's developer allowlist"
+  },
+  "extends": "default",
+  "workdir": { "access": "readwrite" },
+  "filesystem": {
+    "read": ["$HOME/.claude/skills"],
+    "read_file": ["$HOME/.claude/settings.json"]
+  },
+  "network": { "network_profile": "developer" }
+}

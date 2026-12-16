@@ -37,4 +37,7 @@ First release.
   model, slop used 28% fewer uncached tokens, 24% fewer output tokens and 91% fewer
   total tokens, and both passed every check. See
   [docs/benchmarks.md](docs/benchmarks.md).
+- Sandbox: `slop-nono` runs slop inside a [nono](https://nono.sh) sandbox, with
+  profiles for API providers and for claude-cli.
+- Release: static binaries for Linux and macOS, x86_64 and arm64, and `install.sh`.
 - Playground: a container that starts the slop TUI on a tutorial project.

@@ -62,6 +62,7 @@ jobs:
             name="slop-$t"
             mkdir "$name"
             cp "$bin" README.md LICENSE "$name"/
+            cp -R nono "$name"/
             tar czf "$name.tar.gz" "$name"
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           done

@@ -136,8 +136,9 @@ come with an ADR.
 
 ## Security
 
-slop runs model-written bash with your permissions and does not ask first. Read
-[SECURITY.md](SECURITY.md). slop never reads Claude Code's credentials: subscription
+slop runs model-written bash with your permissions and does not ask first. To confine
+it to your project, run it as `slop-nono`, inside a [nono](https://nono.sh) sandbox:
+see [docs/sandbox.md](docs/sandbox.md). Read [SECURITY.md](SECURITY.md). slop never reads Claude Code's credentials: subscription
 use goes only through the official `claude` binary.
 
 ## License

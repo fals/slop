@@ -16,6 +16,7 @@ whose only tool is bash. New here? Start with [Getting started](getting-started.
 | [How it works](how-it-works.md) | The agent loop, running commands, editing files, format errors |
 | [Philosophy](philosophy.md) | The fixed core, and how to build an integration on the socket |
 | [Benchmarks](benchmarks.md) | slop against Claude Code: results, method, how to rerun |
+| [Sandbox](sandbox.md) | Run slop inside a nono sandbox, confined to your project |
 | [FAQ](faq.md) | Short answers to common questions |
 
 Also in this directory: the design decisions in [adr/](adr/) and the original brief

@@ -52,6 +52,14 @@ tar xzf "$tmp/$asset" -C "$tmp"
 mkdir -p "$dir"
 install -m 0755 "$tmp/slop-$arch-$os/slop" "$dir/slop"
 echo "slop: installed $("$dir/slop" --version) to $dir/slop"
+# nono sandbox wrapper (https://nono.sh) and its profiles
+if [ -d "$tmp/slop-$arch-$os/nono" ]; then
+  share="${XDG_DATA_HOME:-$HOME/.local/share}/slop/nono"
+  mkdir -p "$share"
+  install -m 0644 "$tmp/slop-$arch-$os/nono/"*.json "$share/"
+  install -m 0755 "$tmp/slop-$arch-$os/nono/slop-nono" "$dir/slop-nono"
+  echo "slop: installed $dir/slop-nono (runs slop in a nono sandbox; profiles in $share)"
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) echo "slop: add $dir to your PATH" ;;
