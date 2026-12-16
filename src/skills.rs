@@ -56,7 +56,7 @@ pub fn prompt_section(skills: &[Skill]) -> String {
     );
     for k in skills {
         let d = k.description.trim();
-        let d = match d.char_indices().nth(300) {
+        let d = match d.char_indices().nth(500) {
             Some((i, _)) => format!("{}...", &d[..i]),
             None => d.to_string(),
         };
@@ -170,12 +170,12 @@ mod tests {
     #[test]
     fn prompt_section_format() {
         assert_eq!(prompt_section(&[]), "");
-        let k = Skill { name: "n".into(), description: "d".repeat(500), path: "/p/SKILL.md".into() };
+        let k = Skill { name: "n".into(), description: "d".repeat(600), path: "/p/SKILL.md".into() };
         let p = prompt_section(&[k]);
         assert!(p.starts_with("# Skills"));
         assert!(p.contains("cat <path>"));
         let line = p.lines().find(|l| l.starts_with("- n: ")).unwrap();
         assert!(line.ends_with("... (/p/SKILL.md)"));
-        assert!(line.len() < 340);
+        assert!(line.len() < 540);
     }
 }

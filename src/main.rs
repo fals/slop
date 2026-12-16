@@ -185,6 +185,8 @@ async fn run() -> Result<bool> {
         }
     }
 
+    cfg.headless = a.prompt.is_some();
+
     let id = agent::new_session_id();
     let resume = resume_path(&a)?;
     let handle = agent::spawn(cfg.clone(), agent::SessionOpts { id: id.clone(), resume });

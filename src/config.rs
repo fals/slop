@@ -54,6 +54,8 @@ pub struct Config {
     pub project_dir: PathBuf,
     /// `--bare`: no hooks, skills or instruction files (AGENTS.md, CLAUDE.md).
     pub bare: bool,
+    /// One task (`-p` or stdin), then exit: no later turn can receive a message.
+    pub headless: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -168,6 +170,7 @@ impl Config {
             cwd,
             project_dir,
             bare: false,
+            headless: false,
         })
     }
 }

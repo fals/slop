@@ -228,6 +228,28 @@ fn socket_inject_drives_the_session() {
 }
 
 #[test]
+fn background_sub_agent_reports_back_after_the_turn_ends() {
+    let env = Env::new();
+    // the sleep lets the parent's second request reach the scripted model first
+    let launch = "```bash\n(echo '[sub-agent result: count]'; sleep 2; slop -p 'child task' 2>&1) \
+                  | slop ctl \"$SLOP_SOCKET\" inject - >/dev/null 2>&1 &\n```";
+    let model = FakeModel::start(&[launch, "TURN-OVER", "CHILD-ANSWER-42", "PARENT-SAW-IT"]);
+    let mut t = Tui::start(&env, &model, &[]);
+    t.wait_for_prompt();
+    t.type_str("delegate");
+    t.key(b"\r");
+    let s = t.wait_until("an idle parent", |s| s.contains("TURN-OVER") && !s.contains("esc to interrupt"));
+    assert!(!s.contains("CHILD-ANSWER-42"), "the parent waited for its sub-agent:\n{s}");
+    t.wait_for("PARENT-SAW-IT");
+    assert!(model.last_user(2).contains("child task"));
+    let result = model.last_user(3);
+    assert!(result.contains("[sub-agent result: count]\nCHILD-ANSWER-42"), "{result}");
+    assert!(model.system(0).contains("[sub-agent result"));
+    assert!(!model.system(2).contains("[sub-agent result"), "a headless child must not be offered it");
+    t.quit();
+}
+
+#[test]
 fn slash_help_lists_commands() {
     let env = Env::new();
     let model = FakeModel::start(&[]);

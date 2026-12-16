@@ -898,6 +898,7 @@ mod tests {
             cwd: cwd.to_path_buf(),
             project_dir: cwd.to_path_buf(),
             bare: false,
+            headless: false,
         };
         (App::new(handle, cfg), rx)
     }
