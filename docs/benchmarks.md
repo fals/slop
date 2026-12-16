@@ -1,22 +1,30 @@
 # Benchmarks
 
-`bench/` compares slop with Claude Code on small coding tasks. Both run the same model
-through the same official `claude` binary, bare (no user hooks, skills, MCP or
-instruction files), so the difference measured is the harness: system prompt, tools
-and loop.
+This page gives the results of comparing slop with Claude Code on small coding
+tasks, the method, and the commands to rerun it.
 
-## What it measures
+## Results
 
-`bench/run.sh` runs every task in `bench/tasks/` with the harness named in
-`bench/harness` (`claude-code` or `slop`) and the model in `bench/model` (e.g.
-`sonnet`). Each task is a directory:
+Both harnesses ran the same 8 tasks with the same model (sonnet). Hidden checks,
+which the agent never sees, scored the results. Numbers are per run of all 8 tasks.
 
-| File | Purpose |
-|---|---|
-| `prompt.txt` | The task given to the agent |
-| `repo/` | Starting code, copied to a fresh git repository in a temp dir |
-| `check.py` | Hidden checks, run on the result; never shown to the agent |
-| `budget.json` | Optional limits: `max_s` (seconds), `max_uncached` (tokens) |
+| Metric | Claude Code | slop | Difference |
+|---|---|---|---|
+| Uncached tokens | 93.4k | 67.4k | -28% |
+| Output tokens | 21.7k | 16.8k | -24% |
+| Total tokens, including cache reads | 1.42M | 116.5k | -91% |
+| Model calls | 38 | 33 | -13% |
+| Time | 151 s | 137 s | about the same |
+| Hidden checks passed | 100% | 100% | equal |
+
+Each harness ran the whole set 5 times, alternating with the other. The 95%
+confidence interval for the uncached-token difference is -39% to -14%. The time difference is within run-to-run noise.
+
+## Method
+
+Both harnesses use the same model through the same official `claude` binary, and
+both run bare: no user hooks, skills, MCP servers or instruction files. What differs
+is the harness: its system prompt, tools and loop.
 
 The harnesses are run as:
 
@@ -29,90 +37,95 @@ claude -p "<prompt>" --output-format json --model <model> --setting-sources "" \
   --no-session-persistence
 ```
 
-The script prints one prova metric line (JSON) per metric:
+Each task is a directory in `bench/tasks/`:
+
+| File | Purpose |
+|---|---|
+| `prompt.txt` | The task given to the agent |
+| `repo/` | Starting code, copied to a fresh git repository in a temporary directory |
+| `check.py` | The hidden checks, run on the result |
+| `budget.json` | Optional limits: `max_s` (seconds), `max_uncached` (tokens) |
+
+The 8 tasks are `bugfix-stats`, `coupons-shop`, `feature-todo`, `fix-calc` and
+`implement-lru`, plus three harder multi-file ones:
+
+- `kv-tx`: nested transactions
+- `csv-report`: RFC 4180 parsing, aggregations, JSON output
+- `notes-v2`: a storage format migration across five modules
+
+Each `check.py` was validated two ways: a reference solution passes every check, and
+the untouched repository passes at most one.
+
+## Metrics
+
+`bench/run.sh` prints one JSON line per metric on stdout:
 
 | Metric | Meaning |
 |---|---|
-| `tokens_total` | Input + cache write + cache read + output, every model the harness used |
 | `tokens_uncached` | Input + cache write + output |
 | `tokens_output` | Output tokens |
-| `model_calls` | Model calls (slop) or turns (Claude Code) |
+| `tokens_total` | Input + cache write + cache read + output, for every model the harness used |
+| `model_calls` | Model calls (slop) or turns as Claude Code reports them |
 | `pass_rate` | Hidden checks passed / total |
 | `agent_ms` | Time spent in the agent, summed over tasks |
 
-prova adds `wall_ms`. A per-task line (`# <task>: p/n checks, seconds, usage`) goes to
-stderr.
-
-Tasks: `bugfix-stats`, `coupons-shop`, `feature-todo`, `fix-calc`, `implement-lru`,
-and the harder multi-file ones `kv-tx` (nested transactions), `csv-report` (RFC 4180
-parsing, aggregations, JSON output) and `notes-v2` (storage format migration across
-five modules). Each check was validated against a reference solution and the
-untouched repository.
+A line per task goes to stderr: `# <task>: p/n checks, seconds, usage`.
 
 ## Running it
 
-Build slop first and run from the repository root. You need `python3` and a logged-in
-`claude`.
+You need `python3` and a logged-in `claude`. Build slop first and run from the
+repository root. `bench/harness` names the harness (`slop` or `claude-code`) and
+`bench/model` the model.
 
 ```sh
 cargo build --release
-printf 'slop\n' > bench/harness          # or claude-code
+printf 'slop\n' > bench/harness
 printf 'sonnet\n' > bench/model
 bench/run.sh
 ```
 
-Options (environment):
+Two environment variables change a run:
 
 | Variable | Effect |
 |---|---|
 | `BENCH_TASKS="kv-tx csv-report"` | Run only these tasks |
-| `BENCH_FAILFAST=1` | Stop at the first task that fails a check or goes over budget, exit 1 |
-
-Budgets: `max_s` (default 900 s when absent) always kills the agent's whole process
-group mid-task, and the task is then scored as it stands. `max_uncached` is checked
-after the task. A blown budget stops the run only with `BENCH_FAILFAST=1`. Budgets are
-about 2x slop's measured numbers per task.
+| `BENCH_FAILFAST=1` | Stop at the first task that fails a check or goes over budget, and exit 1 |
 
 ```sh
 BENCH_FAILFAST=1 BENCH_TASKS="kv-tx notes-v2" bench/run.sh
 ```
 
-To see where time goes on one task (per model turn and command):
+Budgets come from the task's `budget.json` and are about twice slop's measured
+numbers for that task.
+
+- `max_s` (default 900) is always enforced: the agent's whole process group is
+  killed, and the task is scored as it stands.
+- `max_uncached` is checked after the task. Going over it only matters with
+  `BENCH_FAILFAST=1`.
+
+To see where slop spends time on one task, per model call and command:
 
 ```sh
 bench/trace.sh kv-tx sonnet
 ```
 
-## As a prova experiment
+## Reproducing the comparison
 
-Claims that slop is better go through `prova exp`, with a frozen protocol and a
-verdict. Baseline is HEAD with `claude-code`; the candidate is the working tree with
-`bench/harness` set to `slop`:
+The comparison above is an experiment in [prova](https://github.com/fals/prova), the
+test and experiment runner slop uses. prova runs `bench/run.sh` for both harnesses in
+alternating trials and gives a verdict on the difference. The baseline is the
+committed tree with `bench/harness` set to `claude-code`; the candidate is the
+working tree with it set to `slop`.
 
 ```sh
-prova exp new harness --hypothesis "..." --metric tokens_total --better lower \
-  --min-effect 10% --guardrail pass_rate:higher --trials 5 --max-trials 5 \
+prova exp new harness \
+  --hypothesis "slop uses fewer uncached tokens than Claude Code" \
+  --metric tokens_uncached --better lower --min-effect 10% \
+  --guardrail pass_rate:higher --trials 5 --max-trials 5 \
   --setup "cargo build --release" --change bench/harness --change-only -- bench/run.sh
 printf 'slop\n' > bench/harness && prova exp candidate harness --label slop
 prova exp run harness --detach && prova exp wait harness --max-wait 1h
 prova exp status harness
 ```
 
-## Results
-
-Same model (sonnet), same 8 tasks (3 of them multi-file), both harnesses bare, scored
-by hidden checks the agent never sees. prova experiment `harness4`: 5 + 5 interleaved
-trials, rank test, Claude Code as the baseline.
-
-| metric (per trial, 8 tasks) | Claude Code | slop | change [95% CI] |
-|---|---|---|---|
-| uncached tokens (primary) | 93.4k | 67.4k | **-27.8%** [-38.7%, -14.4%], p=0.008 |
-| output tokens | 21.7k | 16.8k | -24.4% [-31.6%, -13.1%] |
-| total tokens incl. cache reads | 1.42M | 116.5k | -91.4% [-98.4%, -81.9%] |
-| model calls | 38 | 33 | -13.2% [-18.4%, -5.3%] |
-| agent time | 150.8 s | 137.1 s | -9.1% [-18.5%, +3.8%] (not significant) |
-| hidden checks passed | 100% | 100% | equal |
-
-Time is not significantly different; tokens are. Verdict and every trial:
-`prova exp status harness4`, `prova exp export harness4`.
-
+A full run makes 10 passes over the 8 tasks and uses your Claude plan or API credit.

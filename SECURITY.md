@@ -1,14 +1,19 @@
 # Security
 
-slop runs model-written bash on your machine with your permissions. Run it in a
-directory and environment you are willing to let an agent change (the
-[playground container](playground/README.md) is a good default), and use hooks
-(`PreToolUse`, see [docs/hooks.md](docs/hooks.md)) to block commands you never want run.
+This page says what slop can do to your machine and how to report a vulnerability.
+
+slop runs model-written bash on your machine with your permissions. It does not ask
+before running a command. To limit what it can do:
+
+- Run it in a directory and environment you are willing to let an agent change. The
+  [playground container](playground/README.md) is one such environment.
+- Block commands you never want run with a `PreToolUse` hook. See
+  [docs/hooks.md](docs/hooks.md).
 
 slop never reads, copies or replays Claude Code's stored credentials. Subscription
 use goes only through the official `claude` binary.
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Use GitHub's private vulnerability reporting
-("Security" tab, "Report a vulnerability") with steps to reproduce.
+Do not open a public issue. Use GitHub's private vulnerability reporting (the
+"Security" tab, then "Report a vulnerability") and include steps to reproduce.

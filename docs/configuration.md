@@ -1,6 +1,7 @@
 # Configuration
 
-slop runs with no configuration. Everything below is optional.
+This page lists every config file, key and environment variable slop reads. slop
+runs with no configuration, so everything here is optional.
 
 ## Layering
 
@@ -10,11 +11,11 @@ Later layers override earlier ones, key by key:
 2. User config: `~/.config/slop/config.toml` (`$XDG_CONFIG_HOME/slop/config.toml` if set)
 3. Project config: `<project>/.slop/config.toml`
 4. Environment: `SLOP_PROVIDER`, `SLOP_MODEL`, `SLOP_BASE_URL`
-5. Command line: `--provider`, `--model`, `--base-url`, `--bare`
+5. Command line: `--provider`, `--model`, `--base-url`
 
-The **project** is the nearest ancestor of the current directory that contains
-`.git`; with no git repository it is the current directory. A missing config file is
-fine; a file that is not valid TOML is an error.
+The project is the nearest ancestor of the current directory that contains
+`.git`. With no git repository it is the current directory. A missing config file is
+skipped. A file that is not valid TOML is an error.
 
 ## Keys
 
@@ -28,8 +29,8 @@ All keys are top-level in `config.toml`.
 | `api_key_env` | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY` | Name of the env var that holds the API key |
 | `max_tokens` | `16000` | Max output tokens per model call (HTTP backends) |
 | `claude_bin` | `"claude"` | Path of the official Claude Code binary for `claude-cli` |
-| `max_steps` | `100` | Max model calls per user turn; then the turn ends with "step limit reached" |
-| `command_timeout_secs` | `120` | Per-command timeout; the command's whole process group is killed |
+| `max_steps` | `100` | Max model calls per turn. At the limit the turn ends with "step limit reached". |
+| `command_timeout_secs` | `120` | Timeout per command. On timeout the command's whole process group is killed. |
 | `output_limit` | `20000` | Max characters of command output fed back to the model (head and tail kept) |
 | `compact_at_chars` | `400000` | Transcript size in characters that triggers auto-compaction |
 
@@ -57,7 +58,7 @@ Read by slop:
 | Variable | Effect |
 |---|---|
 | `SLOP_PROVIDER` | Provider, overrides config |
-| `SLOP_MODEL` | Model, overrides config (and survives `--provider`) |
+| `SLOP_MODEL` | Model, overrides config. Kept when `--provider` switches provider. |
 | `SLOP_BASE_URL` | Endpoint, overrides config |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` | Anthropic key (`x-api-key` / bearer); either selects `anthropic` by default |
 | `ANTHROPIC_BASE_URL` | Anthropic endpoint when no `base_url` is set; selects `anthropic` by default |
@@ -93,11 +94,12 @@ Unless `--bare` is given, these files are added to the system prompt (each cappe
 - `<project>/CLAUDE.md`
 - `~/.claude/CLAUDE.md`
 
-The prompt also gets the cwd, project dir, OS, date and the current git branch.
+The prompt also gets the working directory, project directory, OS, date and current
+git branch.
 
 ## Other files slop reads or writes
 
-| Path | What |
+| Path | Used for |
 |---|---|
 | `~/.claude/settings.json`, `~/.config/slop/settings.json`, `<project>/.claude/settings.json`, `<project>/.claude/settings.local.json` | [Hooks](hooks.md) |
 | `~/.claude/skills`, `~/.config/slop/skills`, `<project>/.claude/skills`, `<project>/.slop/skills` | [Skills](skills.md) |

@@ -1,7 +1,8 @@
 # Skills
 
-A skill is a directory with a `SKILL.md` file: instructions for one kind of task.
-The format is the same as Claude Code skills, so existing skills work
+A skill is a directory with a `SKILL.md` file that holds instructions for one kind
+of task. This page shows how to write one and where slop looks for them. The format
+is the same as Claude Code skills, so existing skills work
 ([ADR 0002](adr/0002-skills.md)).
 
 ## Format
@@ -37,10 +38,11 @@ roots override earlier ones with the same name:
 
 `--bare` disables skills.
 
-## Progressive disclosure
+## What goes into the prompt
 
-Only each skill's name, description (first 300 characters) and the path of its
-`SKILL.md` go into the system prompt:
+For each skill, only the name, the first 300 characters of the description and the
+path of its `SKILL.md` go into the system prompt. This is called progressive
+disclosure:
 
 ```text
 # Skills
@@ -52,8 +54,8 @@ read its file with `cat <path>` before acting, then follow it.
 ```
 
 When a skill fits the task, the model reads it with `cat`, like any other file. No
-special tool is involved, and unused skills cost only their one line. Write the
-`description` so it says **when** to use the skill.
+special tool is involved, and an unused skill costs only its one line. Write the
+`description` so it says when to use the skill.
 
 ## Forcing a skill
 

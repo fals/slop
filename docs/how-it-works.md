@@ -1,7 +1,15 @@
 # How it works
 
-slop is a loop around one capability: run a bash command. Actions are plain text, so
-every backend behaves the same ([ADR 0001](adr/0001-bash-only-text-action-loop.md)).
+This page describes what slop does with a user message, for readers who want to
+understand or debug its behaviour.
+
+slop is a loop around one action: run a bash command. The model writes the command
+as plain text, so every backend behaves the same
+([ADR 0001](adr/0001-bash-only-text-action-loop.md)).
+
+The terms used across these docs: a session is one run of `slop`. A turn starts with
+a user message and ends with the model's final reply. A step is one model call and
+the command it asks for.
 
 ## The loop
 
@@ -15,7 +23,8 @@ For each user message:
 4. If the reply has no command, `Stop` hooks run. Unless one blocks, the turn ends
    and that reply is the answer.
 
-A turn ends after `max_steps` model calls (default 100) with "step limit reached".
+A turn that reaches `max_steps` model calls (default 100) ends with the error "step
+limit reached".
 
 ```text
 user: fix the failing test
@@ -30,12 +39,12 @@ user:      <returncode>101</returncode>
 assistant: ...
 ```
 
-## One command per reply, and the early stop
+## One command per reply
 
-The model must send exactly one bash block per reply. A model without a real
-tool-call stop tends to keep writing after its command: it imagines the output and
-issues more commands. So slop stops generation as soon as the first complete
-command is in, and keeps the reply only up to there. HTTP backends drop the stream;
+The model must send exactly one bash block per reply. Without a tool-call API there
+is nothing to stop a model after its command, and it tends to keep writing: it
+imagines the output and issues more commands. So slop stops generation as soon as
+the first complete command is in, and keeps the reply only up to there. HTTP backends drop the stream;
 `claude-cli` sends Claude Code's stream-json interrupt, and the process survives
 ([ADR 0008](adr/0008-edit-command.md)).
 
@@ -43,19 +52,20 @@ If a reply still holds several blocks, only the first runs and the model is told
 
 ## Running commands
 
-- Each command is a fresh `bash -c` in the session cwd: no `cd`, exports or shell
-  state survive between commands. The prompt says so; the model chains with `&&`.
-- stdin is `/dev/null`; `PAGER`/`GIT_PAGER=cat`, `TERM=dumb`, `NO_COLOR=1`, plus
-  `SLOP_SESSION_ID`, `SLOP_SOCKET`, `CLAUDE_PROJECT_DIR`.
+- Each command is a fresh `bash -c` in the session's working directory. No `cd`,
+  export or other shell state survives between commands. The prompt says so, and
+  the model chains with `&&`.
+- stdin is `/dev/null`. The environment is described in
+  [Configuration](configuration.md#environment-variables).
 - stdout and stderr are merged in arrival order.
-- Timeout `command_timeout_secs` (default 120 s). On timeout or interrupt the whole
-  process group is killed and the model is told why.
+- A command may run for `command_timeout_secs` (default 120). On timeout or
+  interrupt the whole process group is killed and the model is told why.
 - Output over `output_limit` characters (default 20000) keeps the head and the tail
   with a note: `[... N chars omitted; use head/tail/sed -n/grep to see specific parts ...]`.
 
-## Editing files: code mode
+## Editing files
 
-There are no edit tools. The system prompt asks the model to work in few, larger
+There are no edit tools. The system prompt asks the model to work in a few large
 steps: one `python3 - <<'EOF'` script per change that applies every edit by exact
 replacement (with an assert that the old text occurs once) and then runs the check:
 
@@ -82,8 +92,8 @@ faster and lowered the pass rate ([ADR 0008](adr/0008-edit-command.md)).
 
 - Claude-style tool-call XML (`<invoke name="bash"><parameter name="command">...`,
   or a `command` / `bash` / `shell` / `cmd` / `script` parameter) is accepted and
-  run like a bash block: models trained on tool use write it out of habit, and
-  rejecting it costs a regenerated reply. Stray closing tags (`</parameter>`,
+  run like a bash block. Models trained on tool use write it out of habit, and
+  rejecting it would cost another model call. Stray closing tags (`</parameter>`,
   `</invoke>`) at the end of a fenced command are stripped.
 - A reply that looks like an attempted action but has nothing runnable (other
   tool-call syntax, a bash fence that never closes) gets one correction message:
@@ -92,11 +102,15 @@ faster and lowered the pass rate ([ADR 0008](adr/0008-edit-command.md)).
 
 ## The system prompt
 
-It says how to act (one block, non-interactive commands, code-mode editing, be
-terse, verify before claiming success), how to start sub-agents and use the control
-socket, and the environment (cwd, project dir, OS, date, git branch). Then, unless
-`--bare`: `AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, and the
-[skills](skills.md) list.
+The system prompt has three parts:
+
+- How to act: one block per reply, non-interactive commands, editing with Python
+  scripts, terse replies, verify before claiming success.
+- How to start sub-agents and use the control socket.
+- The environment: working directory, project directory, OS, date, git branch.
+
+Unless `--bare` is given, the [instruction files](configuration.md#instruction-files)
+and the [skills](skills.md) list follow.
 
 ## Design decisions
 
@@ -108,5 +122,6 @@ socket, and the environment (cwd, project dir, OS, date, git branch). Then, unle
 | [0004](adr/0004-models.md) | Model backends |
 | [0005](adr/0005-hooks.md) | Claude Code compatible hooks |
 | [0006](adr/0006-tui.md) | TUI uses the terminal's own theme |
-| [0007](adr/0007-testing.md) | Testing with prova and a PTY |
+| [0007](adr/0007-testing.md) | Testing with [prova](https://github.com/fals/prova) and a PTY |
 | [0008](adr/0008-edit-command.md) | How the agent edits files; stopping at the first command |
+| [0009](adr/0009-integrations-through-the-socket.md) | Integrations go through the socket |
