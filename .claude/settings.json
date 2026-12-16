@@ -7,6 +7,11 @@
             "command": "command -v prova >/dev/null 2>&1 || exit 0; exec prova guard",
             "statusMessage": "Checking tests and results go through prova",
             "type": "command"
+          },
+          {
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/no-bare-cargo-test.py\"",
+            "statusMessage": "Checking tests go through prova",
+            "type": "command"
           }
         ],
         "matcher": "Bash"
