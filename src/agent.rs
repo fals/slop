@@ -614,6 +614,7 @@ pub fn build_system(cfg: &Config, skills_section: &str) -> String {
 # How to act\n\
 - To run a command, reply with exactly ONE fenced block: ```bash ... ```. Everything else in the reply is \
 your reasoning or explanation. Never put more than one bash block in a reply; only the first is run. \
+A command you only show the user goes in a ```sh block, which is never run. \
 There is no tool-calling API: never write tool-call XML such as <invoke>.\n\
 - You will receive the result in the next message as <returncode> and <output> (stdout and stderr merged).\n\
 - Each command runs in a fresh `bash -c` in {cwd}. Nothing persists between commands: no `cd`, exports or \
@@ -681,8 +682,6 @@ independent subtasks.\n\
 // Parsing and truncation
 // ---------------------------------------------------------------------------
 
-/// All complete ```bash / ```sh / ```shell fenced blocks, in order. Blocks in
-/// other languages are skipped; an unterminated fence yields nothing.
 const FORMAT_ERROR: &str = "Your reply contained no runnable command. Only bash runs here: there are no \
 Read/Edit/other tools. Reply with exactly one fenced ```bash block, or, if you are finished, with your final \
 answer and no code fence.";
@@ -692,7 +691,7 @@ fn looks_like_tool_call(text: &str) -> bool {
     text.contains("<invoke")
         || text.contains("<function_calls")
         || text.contains("<parameter name=")
-        || text.lines().any(|l| matches!(l.trim(), "```bash" | "```sh" | "```shell"))
+        || text.lines().any(|l| l.trim().strip_prefix("```").is_some_and(is_command))
 }
 
 /// Commands in a reply: ```bash fences; if there are none, Claude-style
@@ -728,7 +727,7 @@ pub fn first_action_end(text: &str) -> Option<usize> {
             }
         } else if let Some(lang) = t.strip_prefix("```") {
             // only a complete opener line counts (`bash` may still be streaming)
-            in_bash = complete && matches!(lang.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "shell");
+            in_bash = complete && is_command(lang);
         }
         pos += line.len();
     }
@@ -764,10 +763,16 @@ fn strip_xml_tail(cmd: &str) -> String {
     lines.join("\n")
 }
 
+/// Whether a fence with this language is a command to run. Only `bash` is: a ```sh
+/// block is an example for the user, and running it would act on their behalf.
+fn is_command(lang: &str) -> bool {
+    lang.trim().eq_ignore_ascii_case("bash")
+}
+
+/// All complete ```bash blocks, in order. Blocks in other languages are skipped; an
+/// unterminated fence yields nothing.
 fn parse_fences(text: &str) -> Vec<String> {
-    let opener = |t: &str| {
-        t.strip_prefix("```").map(|lang| matches!(lang.trim().to_ascii_lowercase().as_str(), "bash" | "sh" | "shell"))
-    };
+    let opener = |t: &str| t.strip_prefix("```").map(is_command);
     let mut out = Vec::new();
     let mut cur: Option<(bool, Vec<&str>)> = None;
     for line in text.lines() {
@@ -990,7 +995,7 @@ mod tests {
 
     #[test]
     fn parse_variants() {
-        for lang in ["bash", "sh", "shell"] {
+        for lang in ["bash", "Bash"] {
             let t = format!("thinking\n```{lang}\nls -la\n```\ndone");
             assert_eq!(parse_bash_blocks(&t), vec!["ls -la"]);
         }
@@ -1008,6 +1013,13 @@ mod tests {
     #[test]
     fn parse_none_and_unterminated_and_other_lang() {
         assert!(parse_bash_blocks("just words").is_empty());
+        // examples for the user are not commands, and do not hide a real one
+        for lang in ["sh", "shell", "console"] {
+            let t = format!("Try:\n```{lang}\nrm -rf x\n```\n");
+            assert!(parse_bash_blocks(&t).is_empty() && first_action_end(&t).is_none());
+            assert!(!looks_like_tool_call(&t));
+            assert_eq!(parse_bash_blocks(&format!("{t}```bash\nls\n```\n")), vec!["ls"]);
+        }
         assert!(parse_bash_blocks("```bash\nrm -rf /tmp/x").is_empty());
         let t = "```python\nprint(1)\n```\n```bash\nls\n```";
         assert_eq!(parse_bash_blocks(t), vec!["ls"]);
