@@ -22,6 +22,8 @@ contradicts an ADR needs a new or amended ADR in the same commit.
 - Lean: no speculative abstractions, no traits with one implementation, no new
   dependency without a reason in the commit message.
 - Only bash is a tool. Do not add tool-calling APIs or MCP into the core.
+- No plugin system or extension API (ADR 0009): integrations are separate processes on
+  the control socket, hooks, skills or commands. A new need becomes a socket op/event.
 - TUI colors: ANSI 16 named colors and `Reset` only. Never RGB or indexed > 15.
   Honour `NO_COLOR`. A PTY test enforces this.
 - Never read or reuse Claude Code credentials/OAuth tokens. Subscription use goes

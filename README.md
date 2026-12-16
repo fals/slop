@@ -18,6 +18,7 @@ hooks by design, a control socket per session, and your terminal's own colors.
 [How it works](docs/how-it-works.md) ·
 [Benchmarks](docs/benchmarks.md) ·
 [Playground](playground/README.md) ·
+[Changelog](CHANGELOG.md) ·
 [Contributing](CONTRIBUTING.md)
 
 </div>
@@ -39,6 +40,20 @@ choices, and fewer round trips. slop is that idea, built from scratch and kept s
   closes, so the model never runs ahead and guesses the output.
 - **Small prompt, cache-friendly.** slop sends a short system prompt instead of a large
   one, so most of what is billed is your task, not the harness.
+
+## Philosophy
+
+A small, fixed core: **bash** is the only tool, **skills** hold knowledge, **hooks**
+enforce policy, and the per-session **control socket** is the integration API. There
+is no plugin system and no MCP client in the core. Editors, chat bots, CI, memory
+systems: each is a separate program that injects messages or documents and watches
+events over the socket, so nothing integrated ever grows the prompt.
+[Read more](docs/philosophy.md).
+
+```sh
+slop ctl <id> inject - < docs/api-guidelines.md     # put a document into the conversation
+slop ctl <id> subscribe | jq -c .                   # watch every event
+```
 
 ## Features
 
@@ -119,6 +134,7 @@ copies or replays its credentials. See [docs/providers.md](docs/providers.md).
 ## Documentation
 
 [Getting started](docs/getting-started.md) ·
+[Philosophy](docs/philosophy.md) ·
 [Providers](docs/providers.md) ·
 [Configuration](docs/configuration.md) ·
 [TUI](docs/tui.md) ·

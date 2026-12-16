@@ -9,6 +9,7 @@ through the shell.
 
 | Page | What it covers |
 |---|---|
+| [Philosophy](philosophy.md) | The fixed core, and why integrations go through the socket |
 | [Getting started](getting-started.md) | Install, first run, TUI vs headless `-p`, the playground container |
 | [Providers](providers.md) | `claude-cli` (Claude subscription), `anthropic` API, OpenAI-compatible proxies |
 | [Configuration](configuration.md) | Config files and layering, every key, env vars, `--bare` |
