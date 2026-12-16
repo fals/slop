@@ -143,6 +143,14 @@ impl Session {
 
     /// Append to the transcript and the JSONL file.
     fn push(&mut self, m: Message) {
+        // Keep roles alternating (APIs reject two user turns in a row, e.g.
+        // after an interrupted model call): merge into the previous message.
+        if let Some(last) = self.msgs.last_mut().filter(|l| l.role == m.role) {
+            last.content.push_str("\n\n");
+            last.content.push_str(&m.content);
+            self.rewrite_file();
+            return;
+        }
         if let (Some(f), Ok(line)) = (self.file.as_mut(), serde_json::to_string(&m)) {
             let _ = writeln!(f, "{line}");
         }
