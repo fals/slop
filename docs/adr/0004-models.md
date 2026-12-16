@@ -1,0 +1,22 @@
+# ADR 0004: Model backends
+
+Status: accepted
+
+## Decision
+Three backends behind one `complete(system, messages) -> stream of text` function:
+1. `anthropic`: Messages API, streaming SSE. `base_url` configurable (default
+   `https://api.anthropic.com`, or `ANTHROPIC_BASE_URL`), key from `ANTHROPIC_API_KEY`
+   or `ANTHROPIC_AUTH_TOKEN` (bearer). Works with any Anthropic-compatible proxy.
+2. `openai`: OpenAI-compatible `/v1/chat/completions` streaming. `base_url` + key env
+   configurable. Covers local proxies, OpenRouter, vLLM, Ollama, LiteLLM.
+3. `claude-cli`: runs the official `claude` binary in print mode
+   (`claude -p --output-format stream-json --tools "" --system-prompt ... --no-session-persistence`)
+   with the transcript on stdin. This uses the user's own Claude login and plan
+   through Anthropic's own client.
+
+Slop never reads, copies or replays Claude Code's stored OAuth credentials. Using a
+subscription is done only through Anthropic's own client (option 3) or a proxy the
+user runs and is responsible for (options 1/2 with `base_url`).
+
+Config: `~/.config/slop/config.toml`, overridden by `<project>/.slop/config.toml`,
+then env (`SLOP_PROVIDER`, `SLOP_MODEL`, `SLOP_BASE_URL`), then CLI flags.

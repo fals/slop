@@ -1,0 +1,30 @@
+[package]
+name = "slop"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal bash-only coding agent harness"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+crossterm = { version = "0.28", features = ["event-stream"] }
+futures-util = "0.3"
+libc = "0.2"
+ratatui = "0.29"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+toml = "0.8"
+unicode-width = "0.2"
+
+[dev-dependencies]
+portable-pty = "0.8"
+tempfile = "3"
+vt100 = "0.15"
+
+[profile.release]
+strip = true
+lto = "thin"
