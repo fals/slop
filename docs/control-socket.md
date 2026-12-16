@@ -92,7 +92,7 @@ slop -p "write unit tests for src/parse.rs; report which cases fail"
 - The child prints its final answer on stdout, which the parent reads as command
   output.
 - The child sees the parent's `SLOP_SOCKET` and registers with it
-  (`register_child`). The parent's TUI shows `[sub-agent] sub-agent <id> started`,
+  (`register_child`). The parent's TUI shows it as `● Agent(<task>)`,
   and `status` lists it under `children`; the child's `status` shows `parent`.
 - The child has its own socket, so you can talk to it like any session:
 
@@ -127,7 +127,8 @@ line is limited to 1 MiB.
 | `{"op":"clear"}` | `{"ok":true}` |
 | `{"op":"compact"}` | `{"ok":true}` |
 | `{"op":"model","model":"sonnet"}` | `{"ok":true}` |
-| `{"op":"register_child","id":"...","socket":"..."}` | `{"ok":true}` (used by nested agents) |
+| `{"op":"register_child","id":"...","socket":"...","task":"..."}` | `{"ok":true}` (used by nested agents, which keep the connection open) |
+| `{"op":"child_done","success":true}` | `{"ok":true}` (on the connection that registered the child; closing it without this counts as a failure) |
 | `{"op":"subscribe"}` | `{"ok":true}`, then one event per line until the session ends or you disconnect |
 
 Errors: `{"ok":false,"error":"..."}` (bad JSON, missing `op`, unknown op, missing
@@ -158,7 +159,8 @@ Each event is an object with an `event` field:
 | `error` | `text` |
 | `usage` | `last`, `total`: each `{input, cache_write, cache_read, output, calls}` |
 | `turn_done` | `final_text` (the last reply; empty on error or interrupt) |
-| `child_registered` | `id`, `socket` |
+| `child_registered` | `id`, `socket`, `task` |
+| `child_done` | `id`, `ok` |
 | `model_changed` | `model` |
 | `cleared` | |
 | `compacted` | `summary` |

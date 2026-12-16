@@ -14,18 +14,52 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as Frame_, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthChar;
 
 const OUT_LINES: usize = 12;
 const MAX_INPUT_ROWS: usize = 8;
 const POPUP_ROWS: usize = 8;
+/// Ticks (100 ms) the dot of a running command is on, then off.
+const BLINK_TICKS: usize = 5;
 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const HELP: &str = "keys: Enter send | Alt+Enter, Shift+Enter, Ctrl+J newline | Esc interrupt | Ctrl+C clear/quit (twice) | Ctrl+D quit
-      PgUp/PgDn, Shift+Up/Down, mouse wheel scroll | drag to copy | Up/Down history | Tab complete @path | Ctrl+A/E/W/U edit
-commands: /help /clear /compact /model [name] /skills /skill <name> [text] /status /quit
-tip: @path attaches a file or directory listing to your message";
+/// Name, arguments and what it does. `<...>` is required, `[...]` is optional.
+const COMMANDS: &[(&str, &str, &str)] = &[
+    ("help", "", "Show keys and commands"),
+    ("model", "[name]", "Show or switch the model"),
+    ("compact", "", "Summarise the conversation to free context"),
+    ("clear", "", "Start over with an empty conversation"),
+    ("skill", "<name> [text]", "Send a skill, with your text after it"),
+    ("skills", "", "List the skills found"),
+    ("status", "", "Show session, model, socket and sub-agents"),
+    ("quit", "", "Quit slop (also /exit)"),
+];
+const KEYS: &[(&str, &str)] = &[
+    ("Enter", "Send"),
+    ("Alt+Enter, Ctrl+J", "New line"),
+    ("Tab", "Complete a /command or @path"),
+    ("Up / Down", "Input history"),
+    ("Esc", "Interrupt, or close the menu"),
+    ("Ctrl+C", "Clear the input; twice to quit"),
+    ("Ctrl+O", "Fold or unfold everything"),
+    ("PgUp / PgDn, wheel", "Scroll"),
+    ("Click", "Fold or unfold a block, open a URL"),
+    ("Drag", "Copy text"),
+    ("@path", "Attach a file or directory listing"),
+];
+
+/// One row of the completion menu; accepting it replaces the input from `start`
+/// to the cursor with `value`.
+#[derive(Clone, PartialEq)]
+struct Completion {
+    start: usize,
+    value: String,
+    label: String,
+    about: String,
+    /// Enter sends it at once.
+    run: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Role {
@@ -48,15 +82,115 @@ fn parse_observation(s: &str) -> Option<(i32, String)> {
     Some((code.parse().ok()?, out))
 }
 
+/// What the user typed, without the hook context the agent put around it
+/// (agent::reminder): it was never shown as part of the message.
+fn typed(mut s: &str) -> &str {
+    const OPEN: &str = "<system-reminder>\n";
+    const CLOSE: &str = "\n</system-reminder>";
+    while let Some((_, rest)) = s.strip_prefix(OPEN).and_then(|r| r.split_once(CLOSE)) {
+        s = rest.strip_prefix('\n').unwrap_or(rest);
+    }
+    while s.ends_with(CLOSE) {
+        let Some(at) = s.rfind(&format!("\n{OPEN}")) else { break };
+        s = &s[..at];
+    }
+    s
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Running,
+    Ok,
+    Failed,
+}
+
+/// A reply's prose and the command it runs, if any.
+fn split_command(text: &str) -> (&str, Option<String>) {
+    let Some(command) = crate::agent::parse_bash_blocks(text).into_iter().next() else { return (text, None) };
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        if l.trim().strip_prefix("```").is_some_and(crate::agent::is_command) {
+            return (text[..at].trim_end(), Some(command));
+        }
+        at += l.len();
+    }
+    // a command written as a tool call
+    let at = ["<function_calls>", "<invoke", "<parameter"].iter().filter_map(|t| text.find(t)).min();
+    (text[..at.unwrap_or(0)].trim_end(), Some(command))
+}
+
+/// Label and answer of a background sub-agent's message (agent::BACKGROUND_AGENT).
+fn agent_result(text: &str) -> Option<(&str, &str)> {
+    let (label, answer) = text.strip_prefix("[sub-agent result: ")?.split_once(']')?;
+    Some((label, answer.trim()))
+}
+
+/// One unwrapped transcript line.
+struct LogLine {
+    style: Style,
+    /// Drawn before the first row and left blank before the others; never copied.
+    gutter: Vec<Span<'static>>,
+    /// Columns of `gutter`.
+    indent: usize,
+    text: String,
+    /// The block a click folds or unfolds.
+    fold: Option<usize>,
+}
+
+impl LogLine {
+    fn new(style: Style, gutter: Vec<Span<'static>>, text: &str, fold: Option<usize>) -> Self {
+        let indent = gutter.iter().map(Span::width).sum();
+        LogLine { style, gutter, indent, text: clean(text), fold }
+    }
+}
+
 enum Block {
-    User { text: String, attached: Vec<String>, queued: bool },
-    Assistant { text: String, done: bool },
-    Cmd(String),
-    Out { output: String, code: i32, truncated: bool },
-    Hook { name: String, text: String },
+    User {
+        text: String,
+        attached: Vec<String>,
+        queued: bool,
+    },
+    Assistant {
+        text: String,
+        done: bool,
+    },
+    /// `id` is the session of a sub-agent.
+    Cmd {
+        name: &'static str,
+        id: Option<String>,
+        command: String,
+        state: Run,
+    },
+    /// Rows of two columns; a row without a second one is a heading.
+    Table(Vec<(String, String)>),
+    Out {
+        output: String,
+        code: i32,
+        truncated: bool,
+    },
+    Hook {
+        name: String,
+        text: String,
+        blocking: bool,
+    },
     Info(String),
     Error(String),
     Ok(String),
+}
+
+impl Block {
+    fn bash(command: String) -> Block {
+        Block::Cmd { name: "Bash", id: None, command, state: Run::Running }
+    }
+
+    /// Belongs under the command before it.
+    fn is_result(&self) -> bool {
+        match self {
+            Block::Out { .. } => true,
+            Block::Hook { name, .. } => matches!(name.as_str(), "PreToolUse" | "PostToolUse"),
+            _ => false,
+        }
+    }
 }
 
 pub struct App {
@@ -76,7 +210,7 @@ pub struct App {
     history: Vec<String>,
     hist_idx: Option<usize>,
     hist_draft: String,
-    comp: Vec<String>,
+    comp: Vec<Completion>,
     comp_sel: usize,
     comp_dismissed: bool,
     /// Rows scrolled up from the bottom (0 = follow).
@@ -84,12 +218,19 @@ pub struct App {
     view_h: usize,
     /// The transcript as last drawn: logical lines, wrapped rows, the screen area
     /// and the index of its first row.
-    text: Vec<String>,
+    log: Vec<LogLine>,
     rows: Vec<Row>,
     view: Rect,
     top: usize,
     /// Mouse selection, start and current end, as (row index, column).
     sel: Option<((usize, usize), (usize, usize))>,
+    /// Ctrl+O: whether blocks are unfolded, except the `toggled` ones.
+    unfold: bool,
+    toggled: HashSet<usize>,
+    /// A block just clicked and the screen row its first line must stay on.
+    anchor: Option<(usize, usize)>,
+    /// Clicked URL for the event loop to open.
+    open_url: Option<String>,
     /// Selected text for the event loop to put on the clipboard.
     copy: Option<String>,
     /// Shown in the status bar until the next key or click.
@@ -136,6 +277,29 @@ fn wrap_rows(line: usize, s: &str, width: usize) -> Vec<Row> {
             let start = pos;
             pos += text.len();
             Row { line, start, text }
+        })
+        .collect()
+}
+
+/// Places of the http(s) URLs in `s`, without the punctuation that follows them.
+/// One cut short with `…` is not a link: it would open the wrong page.
+fn urls(s: &str) -> Vec<std::ops::Range<usize>> {
+    static URL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>"'`\[\]|…]+"#).unwrap());
+    URL.find_iter(s)
+        .filter(|m| !s[m.end()..].starts_with('…'))
+        .map(|m| {
+            let mut u = m.as_str();
+            loop {
+                let mut t = u.trim_end_matches(['.', ',', ';', ':', '!', '?', '*']);
+                if t.ends_with(')') && t.matches(')').count() > t.matches('(').count() {
+                    t = &t[..t.len() - 1];
+                }
+                if t.len() == u.len() {
+                    return m.start()..m.start() + u.len();
+                }
+                u = t;
+            }
         })
         .collect()
 }
@@ -246,7 +410,7 @@ impl App {
         Self {
             session_id: handle.id.clone(),
             no_color: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
-            blocks: vec![Block::Info("slop - type /help for keys and commands, @path to attach files".into())],
+            blocks: vec![Block::Info("slop - type / for commands, @path to attach files, /help for keys".into())],
             pending: VecDeque::new(),
             busy,
             tick: 0,
@@ -263,11 +427,15 @@ impl App {
             comp_dismissed: false,
             scroll: 0,
             view_h: 20,
-            text: Vec::new(),
             rows: Vec::new(),
             view: Rect::default(),
             top: 0,
             sel: None,
+            unfold: false,
+            toggled: HashSet::new(),
+            anchor: None,
+            log: vec![],
+            open_url: None,
             copy: None,
             note: String::new(),
             last_ctrl_c: None,
@@ -294,7 +462,85 @@ impl App {
     // ---- session events -------------------------------------------------
 
     pub fn on_lagged(&mut self, n: u64) {
-        self.blocks.push(Block::Info(format!("(missed {n} events)")));
+        self.add(Block::Info(format!("(missed {n} events)")));
+    }
+
+    /// Where new blocks go: above the messages still queued.
+    fn end(&self) -> usize {
+        self.blocks.iter().position(|b| matches!(b, Block::User { queued: true, .. })).unwrap_or(self.blocks.len())
+    }
+
+    fn add(&mut self, b: Block) {
+        self.insert_block(self.end(), b);
+    }
+
+    fn insert_block(&mut self, at: usize, b: Block) {
+        self.toggled = self.toggled.iter().map(|&i| if i >= at { i + 1 } else { i }).collect();
+        self.blocks.insert(at, b);
+    }
+
+    /// Output or a hook of the last command: right under it, also when a
+    /// sub-agent showed up since.
+    fn add_result(&mut self, b: Block) {
+        let Some(cmd) = self.blocks.iter().rposition(|b| matches!(b, Block::Cmd { name: "Bash", .. })) else {
+            return self.add(b);
+        };
+        let results = self.blocks[cmd + 1..].iter().take_while(|b| b.is_result()).count();
+        self.insert_block(cmd + 1 + results, b);
+    }
+
+    fn add_user(&mut self, text: &str) {
+        let Some((label, answer)) = agent_result(text) else {
+            return self.add(Block::User { text: text.into(), attached: vec![], queued: false });
+        };
+        // a failed headless run ends with this line (main::headless)
+        let failed = answer.lines().last().is_some_and(|l| l.starts_with("next: slop --resume "));
+        let state = if failed { Run::Failed } else { Run::Ok };
+        self.add(Block::Cmd { name: "Agent result", id: None, command: label.into(), state });
+        self.add(Block::Out { output: answer.into(), code: 0, truncated: false });
+    }
+
+    /// The reply now streaming in.
+    fn streaming(&mut self) -> Option<&mut String> {
+        let at = self.end().checked_sub(1)?;
+        match &mut self.blocks[at] {
+            Block::Assistant { text, done: false } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// A complete reply: its prose, then its command.
+    fn reply(&mut self, text: &str) {
+        if self.streaming().is_some() {
+            let at = self.end() - 1;
+            self.blocks.remove(at);
+        }
+        let (prose, command) = split_command(text);
+        if !prose.is_empty() {
+            self.add(Block::Assistant { text: prose.into(), done: true });
+        }
+        if let Some(command) = command {
+            self.add(Block::bash(command));
+        }
+    }
+
+    /// The command that has no result yet.
+    fn running(&mut self) -> Option<(&mut String, &mut Run)> {
+        self.blocks.iter_mut().rev().find_map(|b| match b {
+            Block::Cmd { name: "Bash", command, state, .. } if *state == Run::Running => Some((command, state)),
+            _ => None,
+        })
+    }
+
+    fn settle(&mut self, to: Run) {
+        if let Some((_, state)) = self.running() {
+            *state = to;
+        }
+    }
+
+    fn command_done(&mut self, output: String, code: i32, truncated: bool) {
+        self.settle(if code == 0 { Run::Ok } else { Run::Failed });
+        self.add_result(Block::Out { output, code, truncated });
     }
 
     pub fn on_event(&mut self, ev: Event) {
@@ -314,68 +560,82 @@ impl App {
                         }
                     }
                 } else {
-                    self.blocks.push(Block::User { text, attached: vec![], queued: false });
+                    self.add_user(&text);
                 }
             }
             Event::Resumed { messages } => {
                 for m in messages {
-                    self.blocks.push(match m.role {
-                        crate::types::Role::Assistant => Block::Assistant { text: m.content, done: true },
-                        crate::types::Role::User => match parse_observation(&m.content) {
-                            Some((code, output)) => Block::Out { output, code, truncated: false },
-                            None => Block::User { text: m.content, attached: vec![], queued: false },
-                        },
-                    });
+                    if m.role == crate::types::Role::Assistant {
+                        self.reply(&m.content);
+                    } else if let Some((code, output)) = parse_observation(&m.content) {
+                        self.command_done(output, code, false);
+                    } else {
+                        self.settle(Run::Failed);
+                        match m.content.strip_prefix("Command blocked by hook: ") {
+                            Some(why) => {
+                                self.add(Block::Hook { name: "PreToolUse".into(), text: why.into(), blocking: true })
+                            }
+                            None => self.add_user(typed(&m.content)),
+                        }
+                    }
                 }
-                self.blocks.push(Block::Info("resumed session".into()));
+                self.settle(Run::Failed);
+                self.add(Block::Info("resumed session".into()));
             }
             Event::TurnStarted => self.busy = true,
-            Event::AssistantDelta { text } => match self.blocks.last_mut() {
-                Some(Block::Assistant { text: t, done: false }) => t.push_str(&text),
-                _ => self.blocks.push(Block::Assistant { text, done: false }),
+            Event::AssistantDelta { text } => match self.streaming() {
+                Some(t) => t.push_str(&text),
+                None => self.add(Block::Assistant { text, done: false }),
             },
-            Event::AssistantDone { text } => match self.blocks.last_mut() {
-                Some(Block::Assistant { text: t, done }) if !*done => {
-                    *t = text;
-                    *done = true;
-                }
-                _ => self.blocks.push(Block::Assistant { text, done: true }),
+            Event::AssistantDone { text } => self.reply(&text),
+            // a hook may have changed what runs
+            Event::CommandStart { command } => match self.running() {
+                Some((c, _)) => *c = command,
+                None => self.add(Block::bash(command)),
             },
-            Event::CommandStart { command } => {
-                // The reply above already shows its command; show it again only
-                // when a hook changed what runs.
-                let reply = self.blocks.iter().rev().find_map(|b| match b {
-                    Block::Assistant { text, .. } => Some(text),
-                    _ => None,
-                });
-                let shown = reply.and_then(|t| crate::agent::parse_bash_blocks(t).into_iter().next());
-                if shown.as_ref() != Some(&command) {
-                    self.blocks.push(Block::Cmd(command));
+            Event::CommandDone { output, exit_code, truncated, .. } => self.command_done(output, exit_code, truncated),
+            Event::Hook { hook_event, text, blocking } => {
+                if blocking && hook_event == "PreToolUse" {
+                    self.settle(Run::Failed);
                 }
+                let b = Block::Hook { name: hook_event, text, blocking };
+                if b.is_result() { self.add_result(b) } else { self.add(b) }
             }
-            Event::CommandDone { output, exit_code, truncated, .. } => {
-                self.blocks.push(Block::Out { output, code: exit_code, truncated })
+            Event::Info { text } => self.add(Block::Info(text)),
+            Event::Error { text } => self.add(Block::Error(text)),
+            Event::TurnDone { .. } => {
+                self.busy = false;
+                self.settle(Run::Failed);
             }
-            Event::Hook { hook_event, text, .. } => self.blocks.push(Block::Hook { name: hook_event, text }),
-            Event::Info { text } => self.blocks.push(Block::Info(text)),
-            Event::Error { text } => self.blocks.push(Block::Error(text)),
-            Event::TurnDone { .. } => self.busy = false,
-            Event::ChildRegistered { id, .. } => {
-                self.blocks.push(Block::Hook { name: "sub-agent".into(), text: format!("sub-agent {id} started") })
+            Event::ChildRegistered { id, task, .. } => {
+                // above a reply that is streaming in, which must stay last
+                let at = self.end() - usize::from(self.streaming().is_some());
+                let command = if task.trim().is_empty() { id.clone() } else { task };
+                self.insert_block(at, Block::Cmd { name: "Agent", id: Some(id), command, state: Run::Running });
+            }
+            Event::ChildDone { id: done, ok } => {
+                for b in &mut self.blocks {
+                    if let Block::Cmd { id: Some(id), state, .. } = b
+                        && *id == done
+                    {
+                        *state = if ok { Run::Ok } else { Run::Failed };
+                    }
+                }
             }
             Event::Usage { total, .. } => self.usage = total,
             Event::ModelChanged { model } => {
-                self.blocks.push(Block::Ok(format!("model: {model}")));
+                self.add(Block::Ok(format!("model: {model}")));
                 self.model = model;
             }
             Event::Cleared => {
+                self.toggled.clear();
                 self.blocks.clear();
                 self.pending.clear();
-                self.blocks.push(Block::Info("conversation cleared".into()));
+                self.add(Block::Info("conversation cleared".into()));
             }
             Event::Compacted { summary } => {
-                self.blocks.push(Block::Ok("conversation compacted".into()));
-                self.blocks.push(Block::Out { output: summary, code: 0, truncated: false });
+                self.add(Block::Ok("conversation compacted".into()));
+                self.add(Block::Out { output: summary, code: 0, truncated: false });
             }
             Event::SessionEnded => {
                 self.ended = true;
@@ -411,8 +671,78 @@ impl App {
         self.refresh_completions();
     }
 
+    fn completions(&self) -> Vec<Completion> {
+        if self.cur == self.input.len()
+            && let Some(line) = self.input.strip_prefix('/')
+        {
+            let c = self.slash_completions(line);
+            if !c.is_empty() {
+                return c;
+            }
+        }
+        let typed = &self.input[..self.cur];
+        let Some((start, _)) = tags::partial(typed) else { return vec![] };
+        let row = |path: String| {
+            let dir = path.ends_with('/');
+            let mut value = if path.contains(' ') {
+                format!("@\"{path}{}", if dir { "" } else { "\"" })
+            } else {
+                format!("@{path}")
+            };
+            if !dir {
+                value.push(' ');
+            }
+            Completion { start, value, label: path, about: String::new(), run: false }
+        };
+        tags::complete(typed, &self.cfg.cwd).into_iter().map(row).collect()
+    }
+
+    /// Commands, and skills by name, for the input after `/`.
+    fn slash_completions(&self, line: &str) -> Vec<Completion> {
+        let skill = |s: skills::Skill, run: bool| Completion {
+            start: 0,
+            value: format!("/skill {} ", s.name),
+            label: format!("/skill {}", s.name),
+            about: s.description,
+            run,
+        };
+        if let Some(part) = line.strip_prefix("skill ") {
+            if part.contains(char::is_whitespace) {
+                return vec![];
+            }
+            let found = skills::discover(&self.cfg.project_dir).into_iter().filter(|s| s.name.contains(part));
+            let mut c: Vec<_> = found.map(|s| (!s.name.starts_with(part), s)).collect();
+            c.sort_by_key(|(inside, s)| (*inside, s.name != part));
+            return c
+                .into_iter()
+                .map(|(_, s)| {
+                    let exact = s.name == part;
+                    skill(s, exact)
+                })
+                .collect();
+        }
+        if line.contains(char::is_whitespace) {
+            return vec![];
+        }
+        let commands = COMMANDS.iter().filter(|(name, ..)| name.starts_with(line));
+        let mut c: Vec<_> = commands
+            .map(|(name, args, about)| Completion {
+                start: 0,
+                value: format!("/{name}{}", if args.is_empty() { "" } else { " " }),
+                label: format!("/{name} {args}").trim_end().into(),
+                about: about.to_string(),
+                run: !args.starts_with('<'),
+            })
+            .collect();
+        if !line.is_empty() {
+            let found = skills::discover(&self.cfg.project_dir).into_iter().filter(|s| s.name.starts_with(line));
+            c.extend(found.map(|s| skill(s, false)));
+        }
+        c
+    }
+
     fn refresh_completions(&mut self) {
-        let c = if self.comp_dismissed { vec![] } else { tags::complete(&self.input[..self.cur], &self.cfg.cwd) };
+        let c = if self.comp_dismissed { vec![] } else { self.completions() };
         if c != self.comp {
             self.comp_sel = 0;
         }
@@ -426,16 +756,9 @@ impl App {
     }
 
     fn accept_completion(&mut self) {
-        let Some(cand) = self.comp.get(self.comp_sel).cloned() else { return };
-        let Some((start, _)) = tags::partial(&self.input[..self.cur]) else { return };
-        let dir = cand.ends_with('/');
-        let mut rep =
-            if cand.contains(' ') { format!("@\"{cand}{}", if dir { "" } else { "\"" }) } else { format!("@{cand}") };
-        if !dir {
-            rep.push(' ');
-        }
-        self.input.replace_range(start..self.cur, &rep);
-        self.cur = start + rep.len();
+        let Some(c) = self.comp.get(self.comp_sel).cloned() else { return };
+        self.input.replace_range(c.start..self.cur, &c.value);
+        self.cur = c.start + c.value.len();
         self.comp_dismissed = false;
         self.refresh_completions();
     }
@@ -463,6 +786,10 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => {
                 let text = self.selected_text();
                 if text.is_empty() {
+                    let at = self.cell(m);
+                    if self.sel == Some((at, at)) {
+                        self.click(m);
+                    }
                     self.sel = None;
                 } else {
                     self.note = format!("copied {} characters", text.chars().count());
@@ -470,6 +797,27 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A press and release in one place: open the URL there, else fold or unfold.
+    fn click(&mut self, m: MouseEvent) {
+        let (i, col) = self.cell(m);
+        if self.top + m.row.saturating_sub(self.view.y) as usize != i {
+            return; // below the last line
+        }
+        let row = &self.rows[i];
+        let LogLine { text: line, indent, fold, .. } = &self.log[row.line];
+        let col = col.saturating_sub(*indent);
+        let at = row.start + col_range(&row.text, col, col).start;
+        if let Some(u) = urls(line).into_iter().find(|u| u.contains(&at)) {
+            self.open_url = Some(line[u].to_string());
+        } else if let Some(b) = *fold {
+            let first = self.rows.iter().position(|r| self.log[r.line].fold == Some(b)).unwrap_or(i);
+            self.anchor = Some((b, first.saturating_sub(self.top)));
+            if !self.toggled.remove(&b) {
+                self.toggled.insert(b);
+            }
         }
     }
 
@@ -485,7 +833,10 @@ impl App {
         let (a, b) = self.sel.filter(|(a, b)| a != b)?;
         let (a, b) = (a.min(b), a.max(b));
         let row = self.rows.get(i).filter(|_| (a.0..=b.0).contains(&i))?;
-        Some(col_range(&row.text, if i == a.0 { a.1 } else { 0 }, if i == b.0 { b.1 } else { usize::MAX }))
+        let indent = self.log[row.line].indent;
+        let from = if i == a.0 { a.1.saturating_sub(indent) } else { 0 };
+        let to = if i == b.0 { b.1.checked_sub(indent)? } else { usize::MAX };
+        Some(col_range(&row.text, from, to))
     }
 
     fn selected_text(&self) -> String {
@@ -498,7 +849,7 @@ impl App {
                 _ => parts.push((row.line, row.start + r.start..end)),
             }
         }
-        parts.into_iter().map(|(line, r)| &self.text[line][r]).collect::<Vec<_>>().join("\n")
+        parts.into_iter().map(|(line, r)| &self.log[line].text[r]).collect::<Vec<_>>().join("\n")
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
@@ -522,16 +873,24 @@ impl App {
                     self.quit = true;
                 } else {
                     self.last_ctrl_c = Some(Instant::now());
-                    self.blocks.push(Block::Info("press Ctrl+C again to quit".into()));
+                    self.add(Block::Info("press Ctrl+C again to quit".into()));
                 }
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => self.quit = true,
             KeyCode::Char('d') if ctrl => {}
             KeyCode::Char('j') if ctrl => self.insert("\n"),
+            KeyCode::Char('o') if ctrl => {
+                self.unfold = !self.unfold;
+                self.toggled.clear();
+            }
             KeyCode::Enter if alt || shift || ctrl => self.insert("\n"),
             KeyCode::Enter => {
                 if popup {
+                    let run = self.comp[self.comp_sel].run;
                     self.accept_completion();
+                    if run {
+                        self.submit();
+                    }
                 } else {
                     self.submit();
                 }
@@ -687,7 +1046,13 @@ impl App {
     fn slash(&mut self, line: &str) {
         let (cmd, arg) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, a)| (c, a.trim()));
         match cmd {
-            "help" => self.blocks.push(Block::Info(HELP.into())),
+            "help" => {
+                let mut rows = vec![("Commands".to_string(), String::new())];
+                rows.extend(COMMANDS.iter().map(|(n, a, d)| (format!("/{n} {a}"), d.to_string())));
+                rows.push(("Keys".into(), String::new()));
+                rows.extend(KEYS.iter().map(|(k, d)| (k.to_string(), d.to_string())));
+                self.add(Block::Table(rows));
+            }
             "clear" => {
                 self.handle.send(Command::Clear);
                 self.blocks.clear();
@@ -695,25 +1060,26 @@ impl App {
             }
             "compact" => {
                 self.handle.send(Command::Compact);
-                self.blocks.push(Block::Info("compacting...".into()));
+                self.add(Block::Info("compacting...".into()));
             }
-            "model" if arg.is_empty() => self.blocks.push(Block::Info(format!("model: {}", self.model))),
+            "model" if arg.is_empty() => self.add(Block::Info(format!("model: {}", self.model))),
             "model" => self.handle.send(Command::SetModel(arg.to_string())),
             "skills" => {
                 let list = skills::discover(&self.cfg.project_dir);
-                let msg = if list.is_empty() {
-                    "no skills found".to_string()
+                if list.is_empty() {
+                    self.add(Block::Info("no skills found".into()));
                 } else {
-                    list.iter().map(|s| format!("{}: {}", s.name, s.description)).collect::<Vec<_>>().join("\n")
-                };
-                self.blocks.push(Block::Info(msg));
+                    let mut rows = vec![("Skills".to_string(), String::new())];
+                    rows.extend(list.into_iter().map(|s| (s.name, s.description)));
+                    self.add(Block::Table(rows));
+                }
             }
             "skill" => {
                 let (name, rest) = arg.split_once(char::is_whitespace).map_or((arg, ""), |(n, r)| (n, r.trim()));
                 let found = skills::discover(&self.cfg.project_dir).into_iter().find(|s| s.name == name);
                 match found.map(|s| skills::body(&s)) {
-                    None => self.blocks.push(Block::Error(format!("unknown skill `{name}` (see /skills)"))),
-                    Some(Err(e)) => self.blocks.push(Block::Error(format!("cannot read skill: {e}"))),
+                    None => self.add(Block::Error(format!("unknown skill `{name}` (see /skills)"))),
+                    Some(Err(e)) => self.add(Block::Error(format!("cannot read skill: {e}"))),
                     Some(Ok(body)) => self.post(format!("/skill {arg}"), body, rest.to_string()),
                 }
             }
@@ -733,29 +1099,49 @@ impl App {
                 for (id, sock) in s.children {
                     t.push_str(&format!("\nchild {id} {sock}"));
                 }
-                self.blocks.push(Block::Info(t));
+                self.add(Block::Info(t));
             }
             "quit" | "exit" => self.quit = true,
-            _ => self.blocks.push(Block::Error(format!("unknown command /{cmd} (see /help)"))),
+            _ => self.add(Block::Error(format!("unknown command /{cmd} (see /help)"))),
         }
     }
 
     // ---- rendering -----------------------------------------------------
 
-    /// Logical (unwrapped) transcript lines.
-    fn lines(&self) -> Vec<(Style, String)> {
-        let mut out: Vec<(Style, String)> = Vec::new();
-        let push = |out: &mut Vec<(Style, String)>, st: Style, s: &str| {
-            for l in s.split('\n') {
-                out.push((st, clean(l)));
+    /// `text` folded to one row that has `used` columns taken, and whether that
+    /// hides any of it.
+    fn summary(&self, text: &str, used: usize) -> (String, bool) {
+        let mut ls = text.trim_matches('\n').split('\n');
+        let mut first = clean(ls.next().unwrap_or_default());
+        let more = ls.count();
+        let tail = if more > 0 { format!(" … +{more} lines") } else { String::new() };
+        let room = (self.view.width as usize).saturating_sub(used + tail.width_sum());
+        let cut = first.width_sum() > room;
+        if cut {
+            first = truncate_width(&first, room.saturating_sub(1)) + "…";
+        }
+        (format!("{first}{tail}"), cut || more > 0)
+    }
+
+    /// The transcript as unwrapped lines.
+    fn lines(&self) -> Vec<LogLine> {
+        let mut out: Vec<LogLine> = Vec::new();
+        let push = |out: &mut Vec<LogLine>, st: Style, s: &str| {
+            out.extend(s.split('\n').map(|l| LogLine::new(st, vec![], l, None)));
+        };
+        // results of a command, hanging under it
+        let hang = |out: &mut Vec<LogLine>, ls: Vec<(Style, String, Option<usize>)>| {
+            for (n, (st, l, fold)) in ls.into_iter().enumerate() {
+                out.push(LogLine::new(st, vec![Span::raw(if n == 0 { "  ⎿  " } else { "     " })], &l, fold));
             }
         };
         for (i, b) in self.blocks.iter().enumerate() {
             let prev_asst = i > 0 && matches!(self.blocks[i - 1], Block::Assistant { .. });
+            let open = self.unfold != self.toggled.contains(&i);
             match b {
                 Block::User { text, attached, queued } => {
                     if i > 0 {
-                        out.push((Style::default(), String::new()));
+                        push(&mut out, Style::default(), "");
                     }
                     let st = self.style(Role::User);
                     let t = format!("› {}{}", text.replace('\n', "\n  "), if *queued { "  (queued)" } else { "" });
@@ -766,7 +1152,7 @@ impl App {
                 }
                 Block::Assistant { text, .. } => {
                     if i > 0 && !prev_asst {
-                        out.push((Style::default(), String::new()));
+                        push(&mut out, Style::default(), "");
                     }
                     let mut fence = false;
                     for l in text.split('\n') {
@@ -778,28 +1164,78 @@ impl App {
                         } else {
                             self.style(Role::Asst)
                         };
-                        out.push((st, clean(l)));
+                        push(&mut out, st, l);
                     }
                 }
-                Block::Cmd(c) => push(&mut out, self.style(Role::Cmd), &format!("$ {}", c.replace('\n', "\n  "))),
+                Block::Cmd { name, command, state, .. } => {
+                    if i > 0 {
+                        push(&mut out, Style::default(), "");
+                    }
+                    let dot = match state {
+                        Run::Running if self.tick / BLINK_TICKS % 2 == 1 => Span::raw("  "),
+                        Run::Running => Span::raw("● "),
+                        Run::Ok => Span::styled("● ", self.style(Role::Ok)),
+                        Run::Failed => Span::styled("● ", self.style(Role::Err)),
+                    };
+                    let bash = Span::styled(*name, Style::default().add_modifier(Modifier::BOLD));
+                    let mut gutter = vec![dot, bash, Span::raw("(")];
+                    let (short, hides) = self.summary(command, name.len() + 4);
+                    let shown = if open { command.trim_matches('\n') } else { &short };
+                    for l in format!("{shown})").split('\n') {
+                        let next = vec![Span::raw(" ".repeat(name.len() + 3))];
+                        let g = std::mem::replace(&mut gutter, next);
+                        out.push(LogLine::new(self.style(Role::Cmd), g, l, hides.then_some(i)));
+                    }
+                }
                 Block::Out { output, code, truncated } => {
-                    let ls: Vec<&str> = output.trim_end_matches('\n').split('\n').collect();
+                    let mut ls = Vec::new();
                     if !output.is_empty() {
-                        for l in ls.iter().take(OUT_LINES) {
-                            push(&mut out, self.style(Role::Out), l);
-                        }
-                        if ls.len() > OUT_LINES {
-                            push(&mut out, self.style(Role::Out), &format!("… {} more lines", ls.len() - OUT_LINES));
+                        let all: Vec<&str> = output.trim_end_matches('\n').split('\n').collect();
+                        let fold = (all.len() > OUT_LINES).then_some(i);
+                        let shown = if open { all.len() } else { OUT_LINES };
+                        let st = self.style(Role::Out);
+                        ls.extend(all.iter().take(shown).map(|l| (st, l.to_string(), fold)));
+                        if all.len() > shown {
+                            ls.push((st, format!("… {} more lines", all.len() - shown), fold));
                         }
                     }
                     if *truncated {
-                        push(&mut out, self.style(Role::Info), "[output truncated]");
+                        ls.push((self.style(Role::Info), "[output truncated]".into(), None));
                     }
                     if *code != 0 {
-                        push(&mut out, self.style(Role::Err), &format!("[exit {code}]"));
+                        ls.push((self.style(Role::Err), format!("[exit {code}]"), None));
+                    }
+                    hang(&mut out, ls);
+                }
+                Block::Hook { name, text, blocking } => {
+                    let of_command = matches!(name.as_str(), "PreToolUse" | "PostToolUse");
+                    let st = self.style(if of_command && !blocking { Role::Info } else { Role::Hook });
+                    let mut s = format!("[{name}] {text}");
+                    let (short, hides) = self.summary(&s, if of_command { 7 } else { 2 });
+                    let fold = (hides && !blocking).then_some(i);
+                    if fold.is_some() && !open {
+                        s = format!("▸ {short}");
+                    }
+                    let ls: Vec<_> = s.split('\n').map(|l| (st, l.to_string(), fold)).collect();
+                    if of_command {
+                        hang(&mut out, ls);
+                    } else {
+                        out.extend(ls.into_iter().map(|(st, l, fold)| LogLine::new(st, vec![], &l, fold)));
                     }
                 }
-                Block::Hook { name, text } => push(&mut out, self.style(Role::Hook), &format!("[{name}] {text}")),
+                Block::Table(rows) => {
+                    let w = rows.iter().filter(|r| !r.1.is_empty()).map(|r| r.0.width_sum()).max().unwrap_or(0);
+                    for (left, right) in rows {
+                        if right.is_empty() {
+                            push(&mut out, Style::default(), "");
+                            push(&mut out, Style::default().add_modifier(Modifier::BOLD), left);
+                        } else {
+                            let pad = " ".repeat(w - left.width_sum() + 2);
+                            let key = Span::styled(format!("  {left}{pad}"), self.style(Role::User));
+                            out.push(LogLine::new(Style::default(), vec![key], right, None));
+                        }
+                    }
+                }
                 Block::Info(t) => push(&mut out, self.style(Role::Info), t),
                 Block::Error(t) => push(&mut out, self.style(Role::Err), &format!("error: {t}")),
                 Block::Ok(t) => push(&mut out, self.style(Role::Ok), t),
@@ -810,6 +1246,11 @@ impl App {
 
     fn status_text(&self) -> String {
         let mut s = String::from(" ");
+        let agents =
+            self.blocks.iter().filter(|b| matches!(b, Block::Cmd { id: Some(_), state: Run::Running, .. })).count();
+        if agents > 0 {
+            s.push_str(&format!("{agents} agent{} running | ", if agents == 1 { "" } else { "s" }));
+        }
         if !self.note.is_empty() {
             s.push_str(&format!("{} | ", self.note));
         }
@@ -845,22 +1286,46 @@ impl App {
             self.sel = None; // rows wrap differently now
         }
         self.view = trans;
-        let (styles, text): (Vec<Style>, Vec<String>) = self.lines().into_iter().unzip();
-        self.rows = text.iter().enumerate().flat_map(|(i, s)| wrap_rows(i, s, trans.width as usize)).collect();
-        self.text = text;
+        self.log = self.lines();
+        let width = trans.width as usize;
+        self.rows = self
+            .log
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| wrap_rows(i, &l.text, width.saturating_sub(l.indent)))
+            .collect();
         let max = self.rows.len().saturating_sub(h);
+        if let Some((b, y)) = self.anchor.take()
+            && let Some(first) = self.rows.iter().position(|r| self.log[r.line].fold == Some(b))
+        {
+            self.scroll = max.saturating_sub(first.saturating_sub(y));
+        }
         self.scroll = self.scroll.min(max);
         self.top = max - self.scroll;
         let vis: Vec<Line> = (self.top..self.rows.len().min(self.top + h))
             .map(|i| {
                 let row = &self.rows[i];
-                let r = self.selected(i).unwrap_or(0..0);
-                Line::from(vec![
-                    Span::raw(&row.text[..r.start]),
-                    Span::styled(&row.text[r.clone()], Style::default().add_modifier(Modifier::REVERSED)),
-                    Span::raw(&row.text[r.end..]),
-                ])
-                .style(styles[row.line])
+                let l = &self.log[row.line];
+                let sel = self.selected(i).unwrap_or(0..0);
+                // URLs in bytes of this row; a long one spans several rows
+                let in_row = |at: usize| at.saturating_sub(row.start).min(row.text.len());
+                let links: Vec<_> = urls(&l.text).into_iter().map(|u| in_row(u.start)..in_row(u.end)).collect();
+                let mut cuts = vec![0, sel.start, sel.end, row.text.len()];
+                cuts.extend(links.iter().flat_map(|u| [u.start, u.end]));
+                cuts.sort_unstable();
+                let spans = cuts.windows(2).filter(|w| w[0] < w[1]).map(|w| {
+                    let mut st = Style::default();
+                    if sel.contains(&w[0]) {
+                        st = st.add_modifier(Modifier::REVERSED);
+                    }
+                    if links.iter().any(|u| u.contains(&w[0])) {
+                        st = st.add_modifier(Modifier::UNDERLINED);
+                    }
+                    Span::styled(&row.text[w[0]..w[1]], st)
+                });
+                let mut line = if row.start == 0 { l.gutter.clone() } else { vec![Span::raw(" ".repeat(l.indent))] };
+                line.extend(spans);
+                Line::from(line).style(l.style)
             })
             .collect();
         f.render_widget(Paragraph::new(vis), trans);
@@ -889,8 +1354,10 @@ impl App {
         if !self.comp.is_empty() {
             let n = self.comp.len().min(POPUP_ROWS).min(input.y as usize);
             if n > 0 {
-                let w = self.comp.iter().map(|c| c.width_sum() + 2).max().unwrap_or(10).clamp(10, area.width as usize)
-                    as u16;
+                let label_w = self.comp.iter().map(|c| c.label.width_sum()).max().unwrap_or(0);
+                let full = area.width as usize;
+                let described = self.comp.iter().any(|c| !c.about.is_empty());
+                let w = if described { full } else { (label_w + 2).max(10).min(full) } as u16;
                 let rect = Rect::new(input.x, input.y - n as u16, w, n as u16);
                 let off = (self.comp_sel + 1).saturating_sub(n);
                 let items: Vec<Line> = self
@@ -904,7 +1371,15 @@ impl App {
                         if i == self.comp_sel {
                             st = st.add_modifier(Modifier::REVERSED);
                         }
-                        Line::styled(format!(" {c:<w$}", w = w as usize - 1), st)
+                        let label = format!(" {}{}", c.label, " ".repeat(label_w - c.label.width_sum() + 1));
+                        let room = (w as usize).saturating_sub(label.width_sum() + 1);
+                        let mut about = format!(" {}", clean(&c.about));
+                        if about.width_sum() > room {
+                            about = truncate_width(&about, room.saturating_sub(1)) + "…";
+                        }
+                        let pad = " ".repeat((w as usize).saturating_sub(label.width_sum() + about.width_sum()));
+                        let key = if described { self.style(Role::User) } else { Style::default() };
+                        Line::from(vec![Span::styled(label, key), Span::raw(about), Span::raw(pad)]).style(st)
                     })
                     .collect();
                 f.render_widget(Clear, rect);
@@ -963,6 +1438,21 @@ fn set_clipboard(text: &str) -> Result<()> {
     Ok(out.flush()?)
 }
 
+/// Open a URL in the default browser. No shell, and `urls` finds only http(s), so
+/// text from the model cannot run a program or pass an option.
+fn open_url(url: &str) -> std::io::Result<()> {
+    use std::process::Stdio;
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    tokio::process::Command::new(opener)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0) // the browser outlives slop
+        .spawn()
+        .map(drop)
+}
+
 pub async fn run(handle: SessionHandle, cfg: Config) -> Result<()> {
     let mut rx = handle.subscribe();
     let mut app = App::new(handle.clone(), cfg);
@@ -992,6 +1482,12 @@ async fn event_loop(term: &mut Term, app: &mut App, rx: &mut tokio::sync::broadc
     loop {
         if let Some(text) = app.copy.take() {
             set_clipboard(&text)?;
+        }
+        if let Some(url) = app.open_url.take() {
+            app.note = match open_url(&url) {
+                Ok(()) => format!("opening {url}"),
+                Err(e) => format!("cannot open {url}: {e}"),
+            };
         }
         term.draw(|f| app.render(f))?;
         if app.quit {
@@ -1111,7 +1607,7 @@ mod tests {
             Event::Hook { hook_event: "PostToolUse".into(), text: "hooked".into(), blocking: false },
             Event::Info { text: "some info".into() },
             Event::Error { text: "boom".into() },
-            Event::ChildRegistered { id: "kid".into(), socket: "/s".into() },
+            Event::ChildRegistered { id: "kid".into(), socket: "/s".into(), task: "count files".into() },
             Event::ModelChanged { model: "other".into() },
             Event::TurnDone { final_text: "x".into() },
         ];
@@ -1122,20 +1618,21 @@ mod tests {
         for needle in [
             "› hello there",
             "I will list.",
-            "```bash",
+            "● Bash(ls)",
+            "  ⎿  line1",
             "line12",
             "… 8 more lines",
             "[exit 2]",
             "[PostToolUse] hooked",
             "some info",
             "error: boom",
-            "sub-agent kid started",
+            "● Agent(count files)",
             "model: other",
         ] {
             assert!(s.contains(needle), "missing {needle:?} in\n{s}");
         }
         assert!(!s.contains("line13"));
-        assert!(!s.contains("$ ls"), "the command shows once:\n{s}");
+        assert!(!s.contains("```"), "the command shows once:\n{s}");
         assert!(!app.busy);
         app.on_event(Event::Cleared);
         assert!(!draw(&mut app, 80, 20).contains("line1"));
@@ -1148,7 +1645,207 @@ mod tests {
         app.on_event(Event::AssistantDone { text: "```bash\nls\n```".into() });
         app.on_event(Event::CommandStart { command: "ls -l".into() });
         let s = draw(&mut app, 80, 20);
-        assert!(s.contains("$ ls -l"), "{s}");
+        assert!(s.contains("● Bash(ls -l)") && !s.contains("(ls)"), "{s}");
+    }
+
+    /// Click the first screen row that contains `what`, on its first character.
+    fn click_on(app: &mut App, what: &str) {
+        let s = draw(app, 60, 30);
+        let (row, l) =
+            s.lines().enumerate().find(|(_, l)| l.contains(what)).unwrap_or_else(|| panic!("no {what:?}:\n{s}"));
+        let column = l[..l.find(what).unwrap()].chars().count() as u16;
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            app.on_mouse(MouseEvent { kind, column, row: row as u16, modifiers: KeyModifiers::NONE });
+        }
+    }
+
+    #[test]
+    fn commands_output_and_hooks_fold() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        let hook = |text: &str, blocking| Event::Hook { hook_event: "H".into(), text: text.into(), blocking };
+        app.on_event(hook("context\nhidden-context", false));
+        app.on_event(hook("denied\nwhole-reason", true));
+        app.on_event(Event::AssistantDelta { text: "Look.\n```bash\ncmd-one\ncmd-two\n```".into() });
+        assert!(draw(&mut app, 60, 30).contains("cmd-two"), "whole while streaming");
+        app.on_event(Event::AssistantDone { text: "Look.\n```bash\ncmd-one\ncmd-two\n```".into() });
+        let output = (1..=14).map(|i| format!("out{i}\n")).collect();
+        app.on_event(Event::CommandDone { command: "x".into(), output, exit_code: 0, truncated: false });
+        let s = draw(&mut app, 60, 30);
+        for want in ["▸ [H] context … +1 lines", "whole-reason", "● Bash(cmd-one … +1 lines)", "… 2 more lines"]
+        {
+            assert!(s.contains(want), "missing {want:?}:\n{s}");
+        }
+        let hidden = ["hidden-context", "cmd-two", "out14"];
+        assert!(hidden.iter().all(|h| !s.contains(h)), "{s}");
+        for (on, shows) in [("▸ [H]", hidden[0]), ("Bash(cmd-one", hidden[1]), ("… 2 more", hidden[2])] {
+            click_on(&mut app, on);
+            assert!(draw(&mut app, 60, 40).contains(shows), "{on} did not unfold");
+        }
+        click_on(&mut app, "cmd-two");
+        assert!(!draw(&mut app, 60, 40).contains("cmd-two"));
+        let all = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        app.on_key(all);
+        let s = draw(&mut app, 60, 40);
+        assert!(hidden.iter().all(|h| s.contains(h)), "{s}");
+        app.on_key(all);
+        let s = draw(&mut app, 60, 40);
+        assert!(hidden.iter().all(|h| !s.contains(h)), "{s}");
+    }
+
+    #[test]
+    fn resumed_messages_show_what_was_typed() {
+        let r = |s: &str| format!("<system-reminder>\n{s}\n</system-reminder>");
+        assert_eq!(typed(&format!("{}\n{}\nhi\nthere\n{}", r("a\nb"), r("c"), r("d"))), "hi\nthere");
+        assert_eq!(typed("plain"), "plain");
+    }
+
+    #[test]
+    fn dot_blinks_while_running_then_shows_the_result() {
+        let d = tempfile::tempdir().unwrap();
+        let start = |app: &mut App| app.on_event(Event::AssistantDone { text: "```bash\nls\n```".into() });
+        let state = |app: &App| {
+            app.blocks.iter().rev().find_map(|b| if let Block::Cmd { state, .. } = b { Some(*state) } else { None })
+        };
+        let done =
+            |exit_code| Event::CommandDone { command: "ls".into(), output: "o".into(), exit_code, truncated: false };
+        let blocked = Event::Hook { hook_event: "PreToolUse".into(), text: "no".into(), blocking: true };
+        let (mut app, _rx) = app_in(d.path());
+        start(&mut app);
+        assert!(draw(&mut app, 60, 20).contains("● Bash(ls)"));
+        app.tick = BLINK_TICKS;
+        let s = draw(&mut app, 60, 20);
+        assert!(s.contains("  Bash(ls)") && !s.contains('●'), "{s}");
+        app.on_event(done(0));
+        assert!(state(&app) == Some(Run::Ok) && draw(&mut app, 60, 20).contains('●'));
+        for ev in [done(137), blocked, Event::TurnDone { final_text: String::new() }] {
+            start(&mut app);
+            assert!(state(&app) == Some(Run::Running));
+            app.on_event(ev);
+            assert!(state(&app) == Some(Run::Failed));
+        }
+    }
+
+    #[test]
+    fn output_stays_with_its_command_above_queued_messages() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        app.on_event(Event::TurnStarted);
+        app.on_event(Event::AssistantDone { text: "```bash\nls\n```".into() });
+        typ(&mut app, "later");
+        key(&mut app, KeyCode::Enter);
+        app.on_event(Event::CommandDone {
+            command: "ls".into(),
+            output: "result".into(),
+            exit_code: 0,
+            truncated: false,
+        });
+        let s = draw(&mut app, 60, 20);
+        assert!(s.find("result").unwrap() < s.find("› later").unwrap(), "{s}");
+    }
+
+    #[test]
+    fn copied_output_has_no_gutter() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        app.on_event(Event::CommandDone {
+            command: "x".into(),
+            output: "aa\nbb".into(),
+            exit_code: 0,
+            truncated: false,
+        });
+        let s = draw(&mut app, 60, 20);
+        let row = s.lines().position(|l| l.contains("⎿  aa")).unwrap() as u16;
+        let m = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        app.on_mouse(m(MouseEventKind::Down(MouseButton::Left), 0, row));
+        app.on_mouse(m(MouseEventKind::Drag(MouseButton::Left), 20, row + 1));
+        app.on_mouse(m(MouseEventKind::Up(MouseButton::Left), 20, row + 1));
+        assert_eq!(app.copy.as_deref(), Some("aa\nbb"));
+    }
+
+    #[test]
+    fn agents_show_like_commands() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        let child =
+            |id: &str| Event::ChildRegistered { id: id.into(), socket: "/s".into(), task: format!("task {id}") };
+        app.on_event(Event::AssistantDone { text: "```bash\nls\n```".into() });
+        app.on_event(child("a"));
+        app.on_event(Event::CommandDone {
+            command: "ls".into(),
+            output: "ls-out".into(),
+            exit_code: 0,
+            truncated: false,
+        });
+        app.on_event(Event::AssistantDelta { text: "Started ".into() });
+        app.on_event(child("b"));
+        app.on_event(Event::AssistantDelta { text: "both.".into() });
+        app.on_event(Event::AssistantDone { text: "Started both.".into() });
+        app.on_event(Event::TurnDone { final_text: String::new() });
+        let s = draw(&mut app, 100, 30);
+        assert!(s.find("ls-out").unwrap() < s.find("Agent(task a)").unwrap(), "{s}");
+        assert_eq!(s.matches("Started").count(), 1, "{s}");
+        assert!(s.contains("2 agents running"), "{s}");
+        app.on_event(Event::ChildDone { id: "a".into(), ok: true });
+        app.on_event(Event::ChildDone { id: "b".into(), ok: false });
+        let state = |app: &App, want: &str| {
+            app.blocks.iter().find_map(|b| match b {
+                Block::Cmd { id: Some(id), state, .. } if id == want => Some(*state),
+                _ => None,
+            })
+        };
+        assert!(state(&app, "a") == Some(Run::Ok) && state(&app, "b") == Some(Run::Failed));
+        app.on_event(Event::UserMessage { text: "[sub-agent result: count]\n42 files".into() });
+        let s = draw(&mut app, 100, 30);
+        assert!(s.contains("● Agent result(count)") && s.contains("⎿  42 files"), "{s}");
+        assert!(!s.contains("running"), "{s}");
+    }
+
+    #[test]
+    fn slash_menu_completes_and_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let skill = d.path().join(".slop/skills/zzdemo");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: zzdemo\ndescription: Demo skill\n---\nbody").unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        typ(&mut app, "/");
+        let s = draw(&mut app, 80, 30);
+        for (name, _, about) in COMMANDS {
+            assert!(s.contains(&format!("/{name}")) && s.contains(about), "no {name}:\n{s}");
+        }
+        typ(&mut app, "mo");
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.input, "/model ");
+        app.set_input(String::new());
+        typ(&mut app, "/zz");
+        assert!(draw(&mut app, 80, 30).contains("Demo skill"));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.input, "/skill zzdemo ");
+        app.set_input(String::new());
+        typ(&mut app, "/q");
+        key(&mut app, KeyCode::Enter);
+        assert!(app.quit, "Enter runs the selected command");
+    }
+
+    #[test]
+    fn finds_urls() {
+        let found = |s: &str| urls(s).into_iter().map(|r| s[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(found("see https://a.io/x?y=1. ok"), ["https://a.io/x?y=1"]);
+        assert_eq!(found("[#1](https://a.io/1), <http://b.io>"), ["https://a.io/1", "http://b.io"]);
+        assert_eq!(found("https://a.io/b_(c)"), ["https://a.io/b_(c)"]);
+        assert!(found("https://a.io/cut… file:///etc/passwd").is_empty());
+    }
+
+    #[test]
+    fn click_opens_a_wrapped_url_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut app, _rx) = app_in(d.path());
+        let url = format!("https://a.io/{}/end", "x".repeat(80));
+        app.on_event(Event::Info { text: format!("go {url} now") });
+        click_on(&mut app, "/end");
+        assert_eq!(app.open_url.take(), Some(url));
+        click_on(&mut app, "now");
+        assert_eq!(app.open_url, None);
     }
 
     #[test]

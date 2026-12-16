@@ -200,6 +200,13 @@ impl Model {
     }
 }
 
+/// `CliProc::turn` interrupts Claude Code after each command, and Claude Code then
+/// tells the model that the user did it.
+const CLI_STOP_NOTE: &str = "\n# Interrupt markers\n\
+`[Request interrupted by user]` before a command's result is not from the user: slop stops your reply there once \
+its command is complete. Ignore it and do not mention it. Only when the result itself says \"Command was interrupted \
+by the user and killed.\" was the command interrupted.\n";
+
 struct CliProc {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
@@ -222,7 +229,7 @@ impl CliProc {
             cmd.env("ANTHROPIC_BASE_URL", u);
         }
         let mut child = cmd
-            .args(cli_args(system, &cfg.model))
+            .args(cli_args(&format!("{system}{CLI_STOP_NOTE}"), &cfg.model))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -862,6 +869,25 @@ echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ignored\"}}'\ndone\n
         let m = Model::new(c).unwrap();
         let a = m.complete("s", &[Message::user("x")], &mut |_| true, &CancellationToken::new()).await.unwrap();
         assert_eq!(a, "http://proxy.local");
+    }
+
+    #[tokio::test]
+    async fn claude_cli_explains_interrupt_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-claude");
+        let script = r#"#!/bin/sh
+read -r line
+case "$*" in *"[Request interrupted by user]"*) r=told ;; *) r=untold ;; esac
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"$r\"}"
+"#;
+        std::fs::write(&bin, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = cfg(Provider::ClaudeCli, String::new());
+        c.claude_bin = bin.to_string_lossy().into();
+        let m = Model::new(c).unwrap();
+        let a = m.complete("s", &[Message::user("x")], &mut |_| true, &CancellationToken::new()).await.unwrap();
+        assert_eq!(a, "told");
     }
 
     #[tokio::test]
