@@ -12,6 +12,7 @@ Notable changes to slop, newest release first.
 - Skill descriptions in the prompt are cut at 500 characters, not 300.
 - Only `bash` blocks are run. `sh` and `shell` blocks, which models write as examples
   for you, used to run too.
+- TUI: a command shows once, not as a `bash` block and again as `$ command`.
 
 ## v0.1.0
 
